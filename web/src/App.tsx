@@ -5,6 +5,8 @@ import { ScopePicker } from "./ScopePicker";
 import { PipelineRow, type ChildState } from "./PipelineRow";
 import { GroupedView, groupByOptions, windowOptions } from "./GroupedView";
 import { useChildTree } from "./childTree";
+import { SummaryPanel } from "./Summary";
+import { MergeRequestsPanel } from "./MergeRequests";
 import { isActive, statusFilterOptions } from "./status";
 import { timeAgo } from "./format";
 
@@ -14,6 +16,7 @@ const PAGE = 20;
 const FAST_POLL = 10_000;
 const SLOW_POLL = 30_000;
 const APP_NAME = "Pipelines";
+const DEFAULT_RANGE = "24h";
 
 function readView(def?: Scope): View {
   const q = new URLSearchParams(location.search);
@@ -22,8 +25,8 @@ function readView(def?: Scope): View {
   const scope: Scope | undefined = project ? { kind: "project", path: project } : group ? { kind: "group", path: group } : def;
   let by = q.get("by") ?? "";
   if (!groupByOptions.some((o) => o.value === by) || (by === "project" && scope?.kind !== "group")) by = "";
-  let window = q.get("window") ?? "100";
-  if (!windowOptions.some((o) => o.value === window)) window = "100";
+  let window = q.get("window") ?? DEFAULT_RANGE;
+  if (!windowOptions.some((o) => o.value === window)) window = DEFAULT_RANGE;
   return { scope, status: q.get("status") ?? "", ref: q.get("ref") ?? "", by, window };
 }
 
@@ -31,7 +34,7 @@ function writeView(v: View, push: boolean) {
   const q = new URLSearchParams();
   if (v.scope) q.set(v.scope.kind, v.scope.path);
   if (v.by) q.set("by", v.by);
-  if (v.by && v.window !== "100") q.set("window", v.window);
+  if (v.window !== DEFAULT_RANGE) q.set("window", v.window);
   if (v.status) q.set("status", v.status);
   if (v.ref) q.set("ref", v.ref);
   const url = q.size ? `?${q}` : location.pathname;
@@ -51,7 +54,7 @@ function anyActive(rows: Pipeline[], kids: Record<string, ChildState>) {
 export function App() {
   const [config, setConfig] = useState<AppConfig>();
   const [configErr, setConfigErr] = useState("");
-  const [view, setView] = useState<View>({ status: "", ref: "", by: "", window: "100" });
+  const [view, setView] = useState<View>({ status: "", ref: "", by: "", window: DEFAULT_RANGE });
   const [scopeInfo, setScopeInfo] = useState<ScopeItem>();
   const [refDraft, setRefDraft] = useState("");
   const [rows, setRows] = useState<Pipeline[]>([]);
@@ -247,6 +250,16 @@ export function App() {
       {view.scope && (
         <div className="filters">
           <label className="field">
+            <span>Range</span>
+            <select value={view.window} onChange={(e) => update({ window: e.target.value })}>
+              {windowOptions.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
             <span>Group by</span>
             <select value={view.by} onChange={(e) => update({ by: e.target.value }, true)}>
               {groupByOptions
@@ -258,15 +271,6 @@ export function App() {
                 ))}
             </select>
           </label>
-          {grouped && (
-            <select value={view.window} onChange={(e) => update({ window: e.target.value })} aria-label="Window">
-              {windowOptions.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          )}
           <select value={view.status} onChange={(e) => update({ status: e.target.value })} aria-label="Status">
             {statusFilterOptions.map((o) => (
               <option key={o.value} value={o.value}>
@@ -288,7 +292,10 @@ export function App() {
           {updatedAt && <span className="dim small">updated {timeAgo(new Date(updatedAt).toISOString(), now)}</span>}
           <button
             className="icon-btn"
-            onClick={() => (grouped ? setRefreshKey((k) => k + 1) : refresh())}
+            onClick={() => {
+              setRefreshKey((k) => k + 1);
+              if (!grouped) refresh();
+            }}
             aria-label="Refresh now"
             title="Refresh now"
           >
@@ -304,6 +311,23 @@ export function App() {
           <div className="empty">
             <h2>Pick a group or project</h2>
             <p>Use the selector at the top left to choose what to watch. Your choice stays in the address bar, so you can bookmark or share it.</p>
+          </div>
+        )}
+
+        {view.scope && (
+          <SummaryPanel
+            scope={view.scope}
+            window={view.window}
+            gitRef={view.ref}
+            status={view.status}
+            onStatus={(status) => update({ status })}
+            refreshKey={refreshKey}
+            now={now}
+          />
+        )}
+        {view.scope && (
+          <div className="summary mr-summary">
+            <MergeRequestsPanel scope={view.scope} window={view.window} gitRef={view.ref} refreshKey={refreshKey} now={now} />
           </div>
         )}
 

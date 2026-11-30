@@ -49,6 +49,7 @@ type MRRef struct {
 	SourceBranch string `json:"sourceBranch,omitempty"`
 	TargetBranch string `json:"targetBranch,omitempty"`
 	WebURL       string `json:"webUrl,omitempty"`
+	Author       *User  `json:"author,omitempty"`
 }
 
 type Pipeline struct {

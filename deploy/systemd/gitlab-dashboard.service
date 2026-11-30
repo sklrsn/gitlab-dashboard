@@ -9,6 +9,10 @@ Type=simple
 User=gitlab-dashboard
 Group=gitlab-dashboard
 EnvironmentFile=/etc/gitlab-dashboard/env
+# The GitLab token lives in its own root-only file. systemd copies it into a
+# private, read-only directory for this service only (needs systemd 248+).
+LoadCredential=gitlab-token:/etc/gitlab-dashboard/token
+Environment=GITLAB_TOKEN_FILE=%d/gitlab-token
 ExecStart=/usr/local/bin/gitlab-dashboard serve
 Restart=always
 RestartSec=5

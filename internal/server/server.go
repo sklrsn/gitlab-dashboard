@@ -52,6 +52,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/scope", s.handleScope)
 	mux.HandleFunc("GET /api/groups", s.handleGroups)
 	mux.HandleFunc("GET /api/runs", s.handleRuns)
+	mux.HandleFunc("GET /api/summary", s.handleSummary)
+	mux.HandleFunc("GET /api/stage-jobs", s.handleStageJobs)
+	mux.HandleFunc("GET /api/trigger-children", s.handleTriggerChildren)
+	mux.HandleFunc("GET /api/merge-requests", s.handleMergeRequests)
+	mux.HandleFunc("GET /api/mr-failures", s.handleMRFailures)
+	mux.HandleFunc("GET /api/mr-retries", s.handleMRRetries)
 	mux.HandleFunc("GET /logo", s.handleLogo)
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeErr(w, http.StatusNotFound, "unknown API endpoint")
@@ -194,6 +200,153 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, page)
+}
+
+func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	kind, p, ok := scopeParam(q)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "pass a valid group or project path")
+		return
+	}
+	win, err := dashboard.ParseWindow(q.Get("window"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ref := strings.TrimSpace(q.Get("ref"))
+	if len(ref) > 255 {
+		writeErr(w, http.StatusBadRequest, "ref is too long")
+		return
+	}
+	sum, err := s.svc.Summary(r.Context(), kind, p, win, ref)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, sum)
+}
+
+// rangeParams reads the scope, window and branch filter shared by the panels.
+func rangeParams(w http.ResponseWriter, q url.Values) (kind, path string, win dashboard.Window, ref string, ok bool) {
+	kind, path, ok = scopeParam(q)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "pass a valid group or project path")
+		return
+	}
+	win, err := dashboard.ParseWindow(q.Get("window"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return kind, path, win, ref, false
+	}
+	ref = strings.TrimSpace(q.Get("ref"))
+	if len(ref) > 255 {
+		writeErr(w, http.StatusBadRequest, "ref is too long")
+		return kind, path, win, ref, false
+	}
+	return kind, path, win, ref, true
+}
+
+// handleMergeRequests counts the range's merge requests by target branch.
+func (s *Server) handleMergeRequests(w http.ResponseWriter, r *http.Request) {
+	kind, p, win, ref, ok := rangeParams(w, r.URL.Query())
+	if !ok {
+		return
+	}
+	out, err := s.svc.MergeRequests(r.Context(), kind, p, win, ref)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// handleMRRetries ranks the stages that failed before merge requests passed.
+func (s *Server) handleMRRetries(w http.ResponseWriter, r *http.Request) {
+	kind, p, win, ref, ok := rangeParams(w, r.URL.Query())
+	if !ok {
+		return
+	}
+	out, err := s.svc.MRRetries(r.Context(), kind, p, win, ref)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// handleMRFailures says where the failing merge requests of one target
+// branch failed (target= empty for merge requests that couldn't be read).
+func (s *Server) handleMRFailures(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	kind, p, win, ref, ok := rangeParams(w, q)
+	if !ok {
+		return
+	}
+	target := q.Get("target")
+	if !q.Has("target") || len(target) > 255 {
+		writeErr(w, http.StatusBadRequest, "pass a target branch")
+		return
+	}
+	out, err := s.svc.MRFailures(r.Context(), kind, p, win, ref, target)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// handleTriggerChildren explains one failed trigger job row: where the
+// pipelines it started failed.
+func (s *Server) handleTriggerChildren(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	kind, p, ok := scopeParam(q)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "pass a valid group or project path")
+		return
+	}
+	win, err := dashboard.ParseWindow(q.Get("window"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ref, stage, pipeline, job := strings.TrimSpace(q.Get("ref")), q.Get("stage"), q.Get("pipeline"), q.Get("job")
+	if len(ref) > 255 || len(pipeline) > 600 || !dashboard.ValidStage(stage) || !dashboard.ValidStage(job) {
+		writeErr(w, http.StatusBadRequest, "pass a valid stage and job, and ref and pipeline of reasonable length")
+		return
+	}
+	out, err := s.svc.TriggerChildren(r.Context(), kind, p, win, ref, stage, pipeline, job)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// handleStageJobs lists the failed jobs behind one "Where pipelines fail" row.
+func (s *Server) handleStageJobs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	kind, p, ok := scopeParam(q)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "pass a valid group or project path")
+		return
+	}
+	win, err := dashboard.ParseWindow(q.Get("window"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ref, stage, pipeline := strings.TrimSpace(q.Get("ref")), q.Get("stage"), q.Get("pipeline")
+	if len(ref) > 255 || len(pipeline) > 600 || !dashboard.ValidStage(stage) {
+		writeErr(w, http.StatusBadRequest, "pass a valid stage, and ref and pipeline of reasonable length")
+		return
+	}
+	out, err := s.svc.StageJobs(r.Context(), kind, p, win, ref, stage, pipeline)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, out)
 }
 
 func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {

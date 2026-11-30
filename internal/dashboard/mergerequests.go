@@ -119,6 +119,9 @@ func (s *Service) resolveMRs(ctx context.Context, ps []Pipeline) {
 			p.Branch = mr.SourceBranch
 			p.MergeRequest = &MRRef{IID: mr.IID, Title: mr.Title, SourceBranch: mr.SourceBranch, TargetBranch: mr.TargetBranch,
 				WebURL: orStr(absURL(s.base, mr.WebURL), p.MergeRequest.WebURL)}
+			if a := mr.Author; a != nil && a.Username != "" {
+				p.MergeRequest.Author = &User{Username: a.Username, Name: a.Name, AvatarURL: absURL(s.base, a.AvatarURL)}
+			}
 		}
 	}
 }

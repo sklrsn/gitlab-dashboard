@@ -38,12 +38,14 @@ type Window struct {
 
 func ParseWindow(s string) (Window, error) {
 	switch s {
-	case "", "100":
+	case "100":
 		return Window{Name: "100", Count: 100}, nil
-	case "24h":
+	case "", "24h":
 		return Window{Name: "24h", Span: 24 * time.Hour}, nil
 	case "7d":
 		return Window{Name: "7d", Span: 7 * 24 * time.Hour}, nil
+	case "30d":
+		return Window{Name: "30d", Span: 30 * 24 * time.Hour}, nil
 	}
 	return Window{}, fmt.Errorf("unknown window %q", s)
 }
@@ -173,7 +175,8 @@ func topLevel(group string) func(gitlab.Pipeline) bool {
 }
 
 // projectWindow pages through one project's pipelines until the window is
-// covered. complete is false when it stopped at maxPages first.
+// covered: back to cutoff when it's set, or until w.Count kept pipelines.
+// complete is false when it stopped at maxPages first.
 func (s *Service) projectWindow(ctx context.Context, path string, w Window, cutoff time.Time, gf gitlab.PipelineFilter, maxPages int, keep func(gitlab.Pipeline) bool) (out []gitlab.Pipeline, complete bool, err error) {
 	cursor := ""
 	for range maxPages {
@@ -182,7 +185,7 @@ func (s *Service) projectWindow(ctx context.Context, path string, w Window, cuto
 			return nil, false, err
 		}
 		for _, p := range pg.Pipelines {
-			if w.Span > 0 && p.CreatedAt != nil && p.CreatedAt.Before(cutoff) {
+			if !cutoff.IsZero() && p.CreatedAt != nil && p.CreatedAt.Before(cutoff) {
 				return out, true, nil
 			}
 			if keep(p) {
@@ -345,7 +348,13 @@ func groupKey(by string, p Pipeline) (key, label, sub string) {
 		if p.Name != "" {
 			return "n:" + p.Name, p.Name, ""
 		}
-		return "u:" + p.Source, "(unnamed) · " + sourceLabel(p.Source), ""
+		// Unnamed pipelines get a stable label from what started them and where;
+		// GitLab itself only falls back to the commit message, which differs per run.
+		b := orStr(p.Branch, p.Ref)
+		if b == "" {
+			return "u:" + p.Source, sourceLabel(p.Source), ""
+		}
+		return "u:" + p.Source + BranchSep + b, sourceLabel(p.Source) + " · " + b, ""
 	case "ref":
 		b := orStr(p.Branch, p.Ref)
 		if b == "" {

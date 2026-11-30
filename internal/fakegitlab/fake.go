@@ -20,7 +20,16 @@ type Bridge struct {
 	ID         int64
 	Name       string
 	Status     string
-	Downstream int64 // 0 = not started
+	Downstream int64  // 0 = not started
+	Stage      string // "" = "trigger"
+}
+
+type Job struct {
+	ID           int64
+	Name, Stage  string
+	Status       string
+	AllowFailure bool
+	Retried      bool // an earlier attempt; listed only with include_retried
 }
 
 type Pipeline struct {
@@ -40,6 +49,7 @@ type Pipeline struct {
 	Upstream int64
 	Stages   []Stage
 	Bridges  []Bridge
+	Jobs     []Job
 }
 
 // MR is a merge request the fake knows, keyed by project in Server.MRs.
@@ -52,6 +62,8 @@ type MR struct {
 type Server struct {
 	Token string
 	MRs   map[string][]MR
+	// MRAuthors maps "project!iid" to the merge request author's username.
+	MRAuthors map[string]string
 	// Hidden projects exist but the token can't read them (GraphQL omits them).
 	Hidden map[string]bool
 
@@ -63,7 +75,7 @@ type Server struct {
 }
 
 func New(token string) *Server {
-	return &Server{Token: token, MRs: map[string][]MR{}, Hidden: map[string]bool{}, pipelines: map[int64]*Pipeline{}, Calls: map[string]int{}}
+	return &Server{Token: token, MRs: map[string][]MR{}, MRAuthors: map[string]string{}, Hidden: map[string]bool{}, pipelines: map[int64]*Pipeline{}, Calls: map[string]int{}}
 }
 
 func (s *Server) AddProject(path string) { s.projects = append(s.projects, path) }
@@ -174,8 +186,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out := []map[string]any{}
 		for _, mr := range s.MRs[parts[1]] {
 			if want[strconv.FormatInt(mr.IID, 10)] {
-				out = append(out, map[string]any{"id": 5000 + mr.IID, "iid": mr.IID, "title": mr.Title, "source_branch": mr.Source,
-					"target_branch": mr.Target, "web_url": fmt.Sprintf("http://gitlab.test/%s/-/merge_requests/%d", parts[1], mr.IID)})
+				m := map[string]any{"id": 5000 + mr.IID, "iid": mr.IID, "title": mr.Title, "source_branch": mr.Source,
+					"target_branch": mr.Target, "web_url": fmt.Sprintf("http://gitlab.test/%s/-/merge_requests/%d", parts[1], mr.IID)}
+				if a := s.MRAuthors[fmt.Sprintf("%s!%d", parts[1], mr.IID)]; a != "" {
+					m["author"] = map[string]any{"username": a, "name": titleName(a), "avatar_url": nil}
+				}
+				out = append(out, m)
 			}
 		}
 		writeJSON(w, out)
@@ -205,7 +221,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out := []map[string]any{}
 		for _, b := range p.Bridges {
-			m := map[string]any{"id": b.ID, "name": b.Name, "stage": "trigger", "status": b.Status, "web_url": fmt.Sprintf("http://gitlab.test/%s/-/jobs/%d", p.Project, b.ID), "downstream_pipeline": nil}
+			stage := b.Stage
+			if stage == "" {
+				stage = "trigger"
+			}
+			m := map[string]any{"id": b.ID, "name": b.Name, "stage": stage, "status": b.Status, "allow_failure": false, "web_url": fmt.Sprintf("http://gitlab.test/%s/-/jobs/%d", p.Project, b.ID), "downstream_pipeline": nil}
 			s.mu.Lock()
 			d := s.pipelines[b.Downstream]
 			s.mu.Unlock()
@@ -216,6 +236,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			out = append(out, m)
+		}
+		writeJSON(w, out)
+	case len(parts) == 5 && parts[0] == "projects" && parts[2] == "pipelines" && parts[4] == "jobs":
+		s.count("rest:jobs")
+		id, _ := strconv.ParseInt(parts[3], 10, 64)
+		s.mu.Lock()
+		p := s.pipelines[id]
+		s.mu.Unlock()
+		if p == nil || p.Project != parts[1] {
+			http.Error(w, `{"message":"404 Not found"}`, http.StatusNotFound)
+			return
+		}
+		scopes := q["scope[]"]
+		out := []map[string]any{}
+		for _, j := range p.Jobs {
+			if (j.Retried && q.Get("include_retried") != "true") || (len(scopes) > 0 && !contains(scopes, j.Status)) {
+				continue
+			}
+			out = append(out, map[string]any{"id": j.ID, "name": j.Name, "stage": j.Stage, "status": j.Status, "allow_failure": j.AllowFailure,
+				"web_url": fmt.Sprintf("http://gitlab.test/%s/-/jobs/%d", p.Project, j.ID)})
 		}
 		writeJSON(w, out)
 	default:

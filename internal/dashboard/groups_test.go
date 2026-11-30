@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func TestGroupByName(t *testing.T) {
 	if len(n.Items) != 8 || n.Items[0].ID != 48213 {
 		t.Errorf("open group should carry its runs newest first, got %d", len(n.Items))
 	}
-	u := g["(unnamed) · push|"]
+	u := g["push · main|"]
 	if u.Runs != 40 || u.Items != nil || u.OlderName != "" {
 		t.Errorf("unnamed push group: runs=%d items=%d older=%q", u.Runs, len(u.Items), u.OlderName)
 	}
@@ -152,15 +153,35 @@ func TestScopeName(t *testing.T) {
 	}
 }
 
-func TestOpenGroupSplitsByBranch(t *testing.T) {
+func TestUnnamedPipelinesGroupBySourceAndBranch(t *testing.T) {
 	svc, _ := setup(t, "good-token")
 	w, _ := ParseWindow("100")
-	sub := "u:push" + BranchSep + "r:feat/auth"
-	pg, err := svc.GroupedPage(context.Background(), "group", "platform", "name", w, Filter{}, map[string]bool{"u:push": true, sub: true})
+	pg, err := svc.GroupedPage(context.Background(), "group", "platform", "name", w, Filter{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := groupsByLabel(pg.Groups)["(unnamed) · push|"]
+	g := groupsByLabel(pg.Groups)
+	for _, want := range []string{"push · main|", "push · feat/auth|", "push · renovate/go|", "merge request · feat/auth|", "merge request · !77|", "Nightly release|"} {
+		if _, ok := g[want]; !ok {
+			t.Errorf("missing group %q", want)
+		}
+	}
+	for label := range g {
+		if strings.Contains(label, "unnamed") {
+			t.Errorf("no (unnamed) labels any more: %q", label)
+		}
+	}
+}
+
+func TestOpenGroupSplitsByBranch(t *testing.T) {
+	svc, _ := setup(t, "good-token")
+	w, _ := ParseWindow("100")
+	sub := "s:push" + BranchSep + "r:feat/auth"
+	pg, err := svc.GroupedPage(context.Background(), "group", "platform", "source", w, Filter{}, map[string]bool{"s:push": true, sub: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := groupsByLabel(pg.Groups)["push|"]
 	if len(u.Branches) < 2 || u.Items != nil {
 		t.Fatalf("multi-branch group should carry branches, not items: %d branches, %d items", len(u.Branches), len(u.Items))
 	}
@@ -187,10 +208,9 @@ func TestOpenGroupSplitsByBranch(t *testing.T) {
 		t.Errorf("most recently active branch first (no failures on top), got %q", u.Branches[0].Label)
 	}
 
-	// One branch only: runs directly. Grouping by branch: never a second level.
-	n := groupsByLabel(pg.Groups)["Nightly release|"]
-	if n.Branches != nil {
-		t.Error("closed group should not be split")
+	// Closed groups aren't split. One branch only: runs directly. Grouping by branch: never a second level.
+	if c := groupsByLabel(pg.Groups)["schedule|"]; c.Runs == 0 || c.Branches != nil || c.Items != nil {
+		t.Errorf("closed group should carry neither branches nor runs: %+v", c)
 	}
 	byRef, err := svc.GroupedPage(context.Background(), "group", "platform", "ref", w, Filter{}, map[string]bool{"r:main": true})
 	if err != nil {

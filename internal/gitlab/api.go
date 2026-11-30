@@ -163,6 +163,7 @@ type Bridge struct {
 	Name               string `json:"name"`
 	Stage              string `json:"stage"`
 	Status             string `json:"status"`
+	AllowFailure       bool   `json:"allow_failure"`
 	WebURL             string `json:"web_url"`
 	DownstreamPipeline *struct {
 		ID        int64      `json:"id"`
@@ -179,6 +180,25 @@ func (c *Client) Bridges(ctx context.Context, fullPath string, pipelineID int64)
 	var out []Bridge
 	q := url.Values{"per_page": {"100"}}
 	err := c.REST(ctx, "projects/"+ProjectID(fullPath)+"/pipelines/"+strconv.FormatInt(pipelineID, 10)+"/bridges", q, &out)
+	return out, err
+}
+
+// Job is a CI job of a pipeline (trigger jobs are Bridges).
+type Job struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	Stage        string `json:"stage"`
+	Status       string `json:"status"`
+	AllowFailure bool   `json:"allow_failure"`
+	WebURL       string `json:"web_url"`
+}
+
+// FailedJobs lists a pipeline's failed jobs, latest attempts only (GitLab
+// leaves retried attempts out unless asked).
+func (c *Client) FailedJobs(ctx context.Context, fullPath string, pipelineID int64) ([]Job, error) {
+	var out []Job
+	q := url.Values{"scope[]": {"failed"}, "per_page": {"100"}}
+	err := c.REST(ctx, "projects/"+ProjectID(fullPath)+"/pipelines/"+strconv.FormatInt(pipelineID, 10)+"/jobs", q, &out)
 	return out, err
 }
 
@@ -286,6 +306,11 @@ type MergeRequest struct {
 	SourceBranch string `json:"source_branch"`
 	TargetBranch string `json:"target_branch"`
 	WebURL       string `json:"web_url"`
+	Author       *struct {
+		Username  string `json:"username"`
+		Name      string `json:"name"`
+		AvatarURL string `json:"avatar_url"`
+	} `json:"author"`
 }
 
 // MergeRequestsByIID fetches up to 100 of a project's merge requests by IID.

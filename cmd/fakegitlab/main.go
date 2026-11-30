@@ -18,5 +18,8 @@ func main() {
 	token := flag.String("token", "dev-token", "token clients must send")
 	flag.Parse()
 	log.Printf("fake GitLab on http://%s (token %q)", *addr, *token)
-	log.Fatal(http.ListenAndServe(*addr, fakegitlab.Demo(*token, time.Now())))
+	now := time.Now()
+	srv := fakegitlab.Demo(*token, now)
+	fakegitlab.AddMergeRequestDemo(srv, now)
+	log.Fatal(http.ListenAndServe(*addr, srv))
 }

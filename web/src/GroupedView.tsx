@@ -34,6 +34,7 @@ export const windowOptions = [
   { value: "100", label: "Last 100 pipelines" },
   { value: "24h", label: "Last 24 hours" },
   { value: "7d", label: "Last 7 days" },
+  { value: "30d", label: "Last 30 days" },
 ];
 
 export function GroupedView({ scope, by, window, status, gitRef, now, refreshKey, onUpdated }: Props) {
