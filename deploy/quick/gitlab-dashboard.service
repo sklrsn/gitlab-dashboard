@@ -1,0 +1,17 @@
+# gitlab-dashboard, quick setup: one env file, no install script.
+# For the hardened setup with a separate token file, see deploy/systemd/.
+[Unit]
+Description=GitLab pipeline dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/gitlab-dashboard.env
+ExecStart=/usr/local/bin/gitlab-dashboard serve
+Restart=always
+RestartSec=5
+# Run as a throwaway unprivileged user; systemd reads the env file as root first.
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target

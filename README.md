@@ -101,6 +101,23 @@ ssh -t vm 'sudo vi /etc/gitlab-dashboard/env && sudo systemctl enable --now gitl
 - Without a reverse proxy, set `TLS_CERT_FILE`/`TLS_KEY_FILE` and `LISTEN_ADDR=:443`. The unit grants only the capability to bind low ports.
 - Upgrades: run `install.sh` again with the new binary; it restarts the service.
 
+### Quick setup (one env file)
+
+For a quick long-running instance: one env file with everything, token included, and a minimal unit from `deploy/quick/`. On the VM, from a copy of the repo (or just `deploy/quick/` and the binary):
+
+```bash
+sudo install -m 755 bin/gitlab-dashboard-linux-amd64 /usr/local/bin/gitlab-dashboard
+sudo install -m 600 deploy/quick/env.example /etc/gitlab-dashboard.env
+sudo vi /etc/gitlab-dashboard.env          # set GITLAB_URL and GITLAB_TOKEN
+sudo install -m 644 deploy/quick/gitlab-dashboard.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now gitlab-dashboard
+```
+
+- Logs: `journalctl -u gitlab-dashboard -f`. After editing the env file: `sudo systemctl restart gitlab-dashboard`.
+- Upgrade: install the new binary the same way, then restart.
+- The env file stays root-only (mode 0600); the service itself runs as a throwaway unprivileged user (`DynamicUser=yes`). It has none of the sandboxing above; use the full setup for anything longer-lived. Both units are named `gitlab-dashboard`, so use one or the other.
+
 ## Deploy with Docker + HAProxy
 
 ```bash
