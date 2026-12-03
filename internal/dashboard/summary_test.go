@@ -53,6 +53,27 @@ func TestSummaryLast30Days(t *testing.T) {
 	}
 }
 
+func TestShortRanges(t *testing.T) {
+	for in, span := range map[string]time.Duration{"1h": time.Hour, "6h": 6 * time.Hour, "12h": 12 * time.Hour} {
+		w, err := ParseWindow(in)
+		if err != nil || w.Name != in || w.Span != span || w.Count != 0 {
+			t.Errorf("%s: %+v %v", in, w, err)
+		}
+	}
+	svc, _ := setup(t, "good-token")
+	w, _ := ParseWindow("1h")
+	// Only 48213 (8 minutes ago) is a top-level platform/api pipeline from the last hour.
+	sum, err := svc.Summary(context.Background(), "project", "platform/api", w, "")
+	if err != nil || sum.Pipelines != 1 || sum.Failed != 1 {
+		t.Errorf("last hour: %+v %v", sum, err)
+	}
+	w, _ = ParseWindow("6h")
+	// Plus 48201, 3 hours ago.
+	if sum, _ := svc.Summary(context.Background(), "project", "platform/api", w, ""); sum.Pipelines != 2 {
+		t.Errorf("last 6 hours: %+v", sum)
+	}
+}
+
 func TestSummaryBranchFilter(t *testing.T) {
 	svc, _ := setup(t, "good-token")
 	w, _ := ParseWindow("24h")

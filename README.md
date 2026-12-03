@@ -18,7 +18,7 @@ The title bar shows the chosen group or project's GitLab name; click it to switc
 
 ### Counts and failing stages
 
-Above the list, tiles count the top-level pipelines in the selected **range** (last 24 hours by default, last 7 days, last 30 days, or the last 100 pipelines): Pipelines (with pass rate), Passed, Failed, Canceled, and Running / other. Click Passed, Failed or Canceled to filter the list. The branch/tag filter applies to the counts; the status filter doesn't. Child pipelines count under their parent.
+Above the list, tiles count the top-level pipelines in the selected **range** (last 24 hours by default; also the last hour, 6 hours, 12 hours, 7 days, 30 days, or the last 100 pipelines): Pipelines (with pass rate), Passed, Failed, Canceled, and Running / other. Click Passed, Failed or Canceled to filter the list. The branch/tag filter applies to the counts; the status filter doesn't. Child pipelines count under their parent.
 
 **Where pipelines fail** ranks the stages that failed in those failed pipelines, by stage or by pipeline and stage, with the pipelines each stage failed in. A failed pipeline counts once for each stage that failed; allowed failures don't count. The counts use the stage results GitLab returns with each pipeline, so they cost no extra GitLab calls.
 
@@ -44,7 +44,7 @@ Merge request pipelines run on `refs/merge-requests/<number>/merge` (or `/head`)
 | Trigger source | push, schedule, merge request, API, … |
 | Project | project (group view only) |
 
-Groups are built from a **window**: the last 100 pipelines, the last 24 hours, the last 7 days, or the last 30 days. The dashboard reads at most 1,000 pipelines per window (300 per project in a group view) and child pipelines for at most 200 parents; when a window holds more, a banner says which period the groups cover. Workflow groups in a single project can load older runs beyond the window ("Load older runs"), with fewer details per row. Grouped views refresh every 30 s.
+Groups are built from a **window**: the last 100 pipelines, or the last hour, 6 hours, 12 hours, 24 hours, 7 days or 30 days. The dashboard reads at most 1,000 pipelines per window (300 per project in a group view) and child pipelines for at most 200 parents; when a window holds more, a banner says which period the groups cover. Workflow groups in a single project can load older runs beyond the window ("Load older runs"), with fewer details per row. Grouped views refresh every 30 s.
 
 Filters (status, branch/tag), the grouping, the window and the chosen scope are kept in the URL, so views can be bookmarked and shared. The list refreshes every 10 s while something is running and every 30 s otherwise, and pauses in background tabs.
 

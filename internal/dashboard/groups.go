@@ -40,6 +40,12 @@ func ParseWindow(s string) (Window, error) {
 	switch s {
 	case "100":
 		return Window{Name: "100", Count: 100}, nil
+	case "1h":
+		return Window{Name: "1h", Span: time.Hour}, nil
+	case "6h":
+		return Window{Name: "6h", Span: 6 * time.Hour}, nil
+	case "12h":
+		return Window{Name: "12h", Span: 12 * time.Hour}, nil
 	case "", "24h":
 		return Window{Name: "24h", Span: 24 * time.Hour}, nil
 	case "7d":

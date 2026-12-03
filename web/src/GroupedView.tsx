@@ -32,6 +32,9 @@ export const groupByOptions = [
 
 export const windowOptions = [
   { value: "100", label: "Last 100 pipelines" },
+  { value: "1h", label: "Last hour" },
+  { value: "6h", label: "Last 6 hours" },
+  { value: "12h", label: "Last 12 hours" },
   { value: "24h", label: "Last 24 hours" },
   { value: "7d", label: "Last 7 days" },
   { value: "30d", label: "Last 30 days" },
