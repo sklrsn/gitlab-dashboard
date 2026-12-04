@@ -1,6 +1,7 @@
 export type Scope = { kind: "group" | "project"; path: string };
 
 export type AppConfig = {
+  blocking?: boolean;
   hasLogo: boolean;
   gitlabUrl: string;
   defaultScope?: Scope;
@@ -226,7 +227,137 @@ export type StageJobs = {
   warnings?: string[];
 };
 
+export type LandedBranch = { project: string; branch: string; default?: boolean; landed: number; failed: number; lastAt?: string };
+
+export type LandedReport = { landings: number; since?: string; capped: boolean; warnings?: string[]; branches: LandedBranch[] };
+
+export type LandedMR = {
+  iid: number;
+  title: string;
+  webUrl: string;
+  sourceBranch: string;
+  targetBranch: string;
+  author?: MRUser;
+  mergedBy?: MRUser;
+  mergedAt?: string;
+  sha?: string;
+  how?: "merge" | "squash" | "fast-forward" | "";
+};
+
+export type Landing = {
+  id: number;
+  sha: string;
+  title: string;
+  status: string;
+  webUrl: string;
+  createdAt?: string;
+  user?: MRUser;
+  mr?: LandedMR;
+};
+
+export type BranchLandings = { project: string; branch: string; total: number; landings: Landing[]; noPipeline?: LandedMR[]; mrUnknown?: boolean };
+
+export type TraceNode = {
+  id: number;
+  title: string;
+  triggerJob?: string;
+  project: string;
+  crossProject?: boolean;
+  source?: string;
+  ref?: string;
+  status: string;
+  webUrl: string;
+  createdAt?: string;
+  failedStages?: string[];
+  children?: TraceNode[];
+  limited?: boolean;
+};
+
+export type Trace = {
+  project: string;
+  commit: { sha: string; title: string; author?: string; authoredAt?: string; webUrl?: string };
+  mr?: LandedMR & { tries: { id: number; status: string; webUrl: string; failure?: PipelineFailure }[]; more?: number };
+  runs: TraceNode[];
+  tags: { name: string; run?: TraceNode }[];
+  notes?: string[];
+  cherryFrom?: { sha: string; title?: string; webUrl?: string; branches?: string[]; mr?: LandedMR; missing?: boolean }[];
+  cherryTo?: { branch: string; sha: string; title: string; at?: string; webUrl?: string }[];
+};
+
+export type IncomingCommit = {
+  sha: string;
+  title: string;
+  author?: string;
+  authoredAt?: string;
+  webUrl?: string;
+  merge?: boolean;
+  cherryFrom?: string[];
+  mr?: LandedMR;
+};
+
+export type Incoming = { project: string; pipeline: number; sha: string; commits: IncomingCommit[]; more?: boolean; newBranch?: boolean };
+
+export type Visitor = {
+  address: string;
+  host?: string;
+  browser: string;
+  tabs: number;
+  reloads: number;
+  reqPerMin: number;
+  requests: number;
+  firstSeen: string;
+  lastSeen: string;
+  heavy?: boolean;
+  you?: boolean;
+};
+
+export type AbuserView = {
+  address: string;
+  host?: string;
+  episodes: number;
+  peakTabs: number;
+  peakReloads: number;
+  peakReqPerMin: number;
+  first: string;
+  last: string;
+  reason: string;
+  blocked?: boolean;
+  never?: boolean;
+  until?: string;
+  you?: boolean;
+};
+
+export type VisitorsReport = {
+  since: string;
+  addresses: number;
+  heavy: number;
+  reqPerMin: number;
+  heaviestPct: number;
+  gitlabPerMin: number;
+  visitors: Visitor[];
+  abusers: AbuserView[];
+  blocked: number;
+};
+
 export class ApiError extends Error {}
+
+// A random ID for this open tab, so the server can tell open tabs apart
+// (Visitors). It's kept in the tab's session storage, which survives a reload
+// (a reload isn't a new tab) and goes when the tab is closed.
+const TAB_ID = (() => {
+  const fresh = () =>
+    typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36);
+  try {
+    let id = sessionStorage.getItem("dashboard-tab");
+    if (!id) {
+      id = fresh();
+      sessionStorage.setItem("dashboard-tab", id);
+    }
+    return id;
+  } catch {
+    return fresh(); // storage blocked: a reload then looks like a new tab for a minute
+  }
+})();
 
 type Params = Record<string, string | string[] | undefined>;
 
@@ -242,7 +373,7 @@ async function get<T>(path: string, params: Params = {}, signal?: AbortSignal): 
 async function getURL<T>(url: string, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(url, { signal, headers: { Accept: "application/json" } });
+    res = await fetch(url, { signal, headers: { Accept: "application/json", "X-Dashboard-Tab": TAB_ID } });
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     throw new ApiError("Can't reach the dashboard server.");
@@ -309,6 +440,16 @@ export const api = {
     // target can be empty (unknown target), which get() would drop.
     return getURL<Record<string, PipelineFailure>>(`/api/mr-failures?${qs}`, signal);
   },
+  landed: (scope: Scope, f: { window?: string; ref?: string }, signal?: AbortSignal) =>
+    get<LandedReport>("/api/landed", { [scope.kind]: scope.path, window: f.window, ref: f.ref }, signal),
+  landedBranch: (scope: Scope, f: { window?: string; ref?: string; project: string; branch: string }, signal?: AbortSignal) =>
+    get<BranchLandings>("/api/landed-branch", { [scope.kind]: scope.path, window: f.window, ref: f.ref, in: f.project, branch: f.branch }, signal),
+  incoming: (project: string, pipeline: number, mr?: number, signal?: AbortSignal) =>
+    get<Incoming>("/api/incoming", { project, pipeline: String(pipeline), mr: mr ? String(mr) : undefined }, signal),
+  trace: (project: string, sha: string, mr?: number, signal?: AbortSignal) =>
+    get<Trace>("/api/trace", { project, sha, mr: mr ? String(mr) : undefined }, signal),
+  visitors: (window: string, signal?: AbortSignal) => get<VisitorsReport>("/api/visitors", { window }, signal),
+  abusers: (signal?: AbortSignal) => get<AbuserView[]>("/api/abusers", {}, signal),
   runs: (project: string, name: string, page: number, signal?: AbortSignal) =>
     get<Page>("/api/runs", { project, name, page: String(page) }, signal),
   children: (p: Pipeline, signal?: AbortSignal) =>

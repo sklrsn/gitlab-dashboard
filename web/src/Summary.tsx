@@ -12,6 +12,7 @@ import {
 } from "@tabler/icons-react";
 import { api, type Scope, type StageFailures, type Summary } from "./api";
 import { StageDetail } from "./StageJobs";
+import { Fold } from "./Fold";
 import { fullTime, timeAgo } from "./format";
 import { windowOptions } from "./GroupedView";
 
@@ -165,13 +166,23 @@ export function SummaryPanel({ scope, window, gitRef, status, onStatus, refreshK
       )}
 
       {sum && (
-        <div className="fails">
-          <div className="fails-head">
-            <IconAlertTriangle size={16} className="tone-text-failed" aria-hidden />
-            <span className="fails-title">Where pipelines fail</span>
-            <span className="dim small">
+        <Fold
+          icon={<IconAlertTriangle size={16} className="tone-text-failed" aria-hidden />}
+          title="Where pipelines fail"
+          summary={
+            <>
               · {sum.failed} failed pipeline{sum.failed === 1 ? "" : "s"}
-            </span>
+              {sum.byStage[0] && (
+                <>
+                  {" "}
+                  · most in {sum.byStage[0].stage} ({sum.byStage[0].count})
+                </>
+              )}
+            </>
+          }
+        >
+          <div className="fold-tools">
+            <span className="dim small">Stages that failed in the {rangeLabel}'s failed pipelines.</span>
             {rows.length > 0 && (
               <span className="seg" role="group" aria-label="Breakdown">
                 <button className={view === "stage" ? "on" : ""} aria-pressed={view === "stage"} onClick={() => setView("stage")}>
@@ -201,7 +212,7 @@ export function SummaryPanel({ scope, window, gitRef, status, onStatus, refreshK
             </button>
           )}
           {rows.length > 0 && <div className="fails-foot">A failed pipeline counts once for each stage that failed. Click a row to see its failed jobs.</div>}
-        </div>
+        </Fold>
       )}
     </section>
   );

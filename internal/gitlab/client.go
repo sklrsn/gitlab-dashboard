@@ -15,12 +15,15 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"gitlab-dashboard/internal/rate"
 )
 
 type Client struct {
 	base  *url.URL
 	token string
 	http  *http.Client
+	calls rate.Window
 }
 
 type Options struct {
@@ -66,7 +69,11 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
+// CallsLastMinute counts the GitLab API calls made in the last minute.
+func (c *Client) CallsLastMinute() int { return c.calls.Count(time.Now(), time.Minute) }
+
 func (c *Client) do(req *http.Request, out any) error {
+	c.calls.Add(time.Now())
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "gitlab-dashboard")

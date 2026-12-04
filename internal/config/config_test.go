@@ -53,3 +53,21 @@ func TestParseScope(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyAndBlockSettings(t *testing.T) {
+	base := map[string]string{"GITLAB_URL": "https://g.example.com", "GITLAB_TOKEN": "t",
+		"TRUSTED_PROXIES": "10.1.0.5, 10.2.0.0/16,::1", "BLOCKLIST_FILE": "/etc/gitlab-dashboard/block.lst", "WHITELIST_FILE": "/etc/gitlab-dashboard/whitelist.lst"}
+	c, err := Load(env(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.TrustedProxies) != 3 || c.TrustedProxies[0].String() != "10.1.0.5/32" || c.TrustedProxies[1].String() != "10.2.0.0/16" ||
+		c.BlocklistFile != "/etc/gitlab-dashboard/block.lst" || c.WhitelistFile != "/etc/gitlab-dashboard/whitelist.lst" {
+		t.Errorf("parsed: %+v", c)
+	}
+	base["TRUSTED_PROXIES"], base["BLOCKLIST_FILE"] = "haproxy.local", "block.lst"
+	_, err = Load(env(base))
+	if err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") || !strings.Contains(err.Error(), "BLOCKLIST_FILE must be an absolute path") {
+		t.Errorf("errors: %v", err)
+	}
+}

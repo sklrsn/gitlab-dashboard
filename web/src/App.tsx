@@ -7,6 +7,9 @@ import { GroupedView, groupByOptions, windowOptions } from "./GroupedView";
 import { useChildTree } from "./childTree";
 import { SummaryPanel } from "./Summary";
 import { MergeRequestsPanel } from "./MergeRequests";
+import { LandedPanel } from "./Landed";
+import { VisitorsPanel } from "./Visitors";
+import { AbuseBanner } from "./AbuseBanner";
 import { isActive, statusFilterOptions } from "./status";
 import { timeAgo } from "./format";
 
@@ -314,6 +317,8 @@ export function App() {
           </div>
         )}
 
+        <AbuseBanner blocking={!!config?.blocking} />
+
         {view.scope && (
           <SummaryPanel
             scope={view.scope}
@@ -328,6 +333,8 @@ export function App() {
         {view.scope && (
           <div className="summary mr-summary">
             <MergeRequestsPanel scope={view.scope} window={view.window} gitRef={view.ref} refreshKey={refreshKey} now={now} />
+            <LandedPanel scope={view.scope} window={view.window} gitRef={view.ref} refreshKey={refreshKey} now={now} />
+            <VisitorsPanel window={view.window} refreshKey={refreshKey} now={now} />
           </div>
         )}
 

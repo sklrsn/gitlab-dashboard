@@ -1,6 +1,7 @@
 package fakegitlab
 
 import (
+	"crypto/sha1"
 	"fmt"
 	"time"
 )
@@ -223,4 +224,121 @@ func AddMergeRequestDemo(s *Server, now time.Time) {
 	add(&Pipeline{ID: 48239, Status: "success", Ref: mr(54), Created: ago(15 * time.Minute), Started: ago(15 * time.Minute), Duration: 480, Commit: "Fix slow import",
 		Stages:  []Stage{{"build", "success"}, {"workflows", "success"}},
 		Bridges: []Bridge{{7391, "merge-request", "success", 0, "workflows"}}})
+}
+
+// AddLandingDemo adds what landed on platform/api's main branch: merge
+// request !60 (failed once, then merged with a merge commit that deploys to
+// platform/deploy and was tagged v2.8.0), !61 (squash-merged) and !62 (merged
+// with no pipeline). The older pushes to main in Demo are direct pushes.
+func AddLandingDemo(s *Server, now time.Time) {
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	const api = "platform/api"
+	sha := demoSHA
+	head1, head2, mergeSHA := sha("h60a"), sha("h60b"), sha("m60")
+	head61, squash61, merge62 := sha("h61"), sha("s61"), sha("m62")
+	s.MRs[api] = append(s.MRs[api],
+		MR{60, "Fix token refresh", "feat/token", "main"},
+		MR{61, "Tidy request logging", "chore/logging", "main"},
+		MR{62, "Update README", "docs/readme", "main"},
+	)
+	for iid, who := range map[int64]string{60: "alice", 61: "bob", 62: "dave"} {
+		s.MRAuthors[fmt.Sprintf("%s!%d", api, iid)] = who
+	}
+	s.Merged[api+"!60"] = Merged{SHA: head2, MergeSHA: mergeSHA, At: ago(2 * time.Hour), By: "carol"}
+	s.Merged[api+"!61"] = Merged{SHA: head61, SquashSHA: squash61, At: ago(90 * time.Minute), By: "carol"}
+	s.Merged[api+"!62"] = Merged{SHA: sha("h62"), MergeSHA: merge62, At: ago(30 * time.Minute), By: "carol"}
+	s.Tags[api] = append(s.Tags[api], Tag{Name: "v2.8.0", SHA: mergeSHA})
+	s.Tags["platform/cli"] = append(s.Tags["platform/cli"], Tag{Name: "v1.4.0", SHA: fmt.Sprintf("%08x%032x", 48205*2654435761%0xffffffff, 48205)})
+
+	add := func(p *Pipeline) {
+		if p.Project == "" {
+			p.Project = api
+		}
+		p.IID = int(p.ID - 47000)
+		if p.User == "" {
+			p.User = "carol"
+		}
+		if p.Source == "" {
+			p.Source = "push"
+		}
+		s.Add(p)
+	}
+	mr := func(n int) string { return fmt.Sprintf("refs/merge-requests/%d/head", n) }
+	add(&Pipeline{ID: 48250, Source: "merge_request_event", Status: "failed", Ref: mr(60), SHA: head1, User: "alice", Created: ago(4 * time.Hour), Started: ago(4 * time.Hour),
+		Duration: 300, Commit: "Fix token refresh", Stages: []Stage{{"build", "success"}, {"test", "failed"}},
+		Jobs: []Job{{ID: 482500, Name: "unit-tests", Stage: "test", Status: "failed"}}})
+	add(&Pipeline{ID: 48251, Source: "merge_request_event", Status: "success", Ref: mr(60), SHA: head2, User: "alice", Created: ago(3 * time.Hour), Started: ago(3 * time.Hour),
+		Duration: 310, Commit: "Fix token refresh test", Stages: []Stage{{"build", "success"}, {"test", "success"}}})
+	add(&Pipeline{ID: 48252, Status: "success", Ref: "main", SHA: mergeSHA, Created: ago(2 * time.Hour), Started: ago(2 * time.Hour), Duration: 420,
+		Commit: "Merge branch 'feat/token' into 'main'", Stages: []Stage{{"build", "success"}, {"deploy", "success"}},
+		Bridges: []Bridge{{7521, "deploy-staging", "success", 48253, "deploy"}}})
+	add(&Pipeline{ID: 48253, Project: "platform/deploy", Source: "pipeline", Upstream: 48252, Status: "success", Ref: "main", SHA: sha("d253"), Created: ago(115 * time.Minute),
+		Started: ago(115 * time.Minute), Duration: 180, Commit: "Deploy api to staging", Stages: []Stage{{"deploy", "success"}, {"verify", "success"}}})
+	add(&Pipeline{ID: 48254, Source: "merge_request_event", Status: "success", Ref: mr(61), SHA: head61, User: "bob", Created: ago(100 * time.Minute), Started: ago(100 * time.Minute),
+		Duration: 280, Commit: "Tidy request logging", Stages: []Stage{{"build", "success"}, {"test", "success"}}})
+	add(&Pipeline{ID: 48255, Status: "success", Ref: "main", SHA: squash61, Created: ago(90 * time.Minute), Started: ago(90 * time.Minute), Duration: 400,
+		Commit: "Tidy request logging", Stages: []Stage{{"build", "success"}, {"deploy", "success"}}})
+	add(&Pipeline{ID: 48256, Status: "success", Ref: "v2.8.0", SHA: mergeSHA, Created: ago(time.Hour), Started: ago(time.Hour), Duration: 520,
+		Commit: "Merge branch 'feat/token' into 'main'", Stages: []Stage{{"release", "success"}},
+		Bridges: []Bridge{{7561, "deploy-production", "success", 48257, "release"}}})
+	add(&Pipeline{ID: 48257, Source: "parent_pipeline", Upstream: 48256, Status: "success", Ref: "v2.8.0", SHA: mergeSHA, Created: ago(58 * time.Minute),
+		Started: ago(58 * time.Minute), Duration: 240, Commit: "Merge branch 'feat/token' into 'main'", Stages: []Stage{{"deploy", "success"}}})
+}
+
+// demoSHA makes up a commit ID for a tag.
+func demoSHA(tag string) string { return fmt.Sprintf("%x", sha1.Sum([]byte(tag))) }
+
+// pipelineSHA is Demo's made-up commit ID for a pipeline.
+func pipelineSHA(id int64) string { return fmt.Sprintf("%08x%032x", id*2654435761%0xffffffff, id) }
+
+// AddCherryPickDemo adds commit history to AddLandingDemo's platform/api
+// (call it after): main gets !60's two commits and merge commit; release/2.8
+// gets both commits cherry-picked through backport merge request !131, then a
+// direct push of two more commits.
+func AddCherryPickDemo(s *Server, now time.Time) {
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	const api = "platform/api"
+	commits := map[string]*Commit{}
+	add := func(c *Commit) string { commits[c.SHA] = c; return c.SHA }
+	s.Commits[api] = commits
+
+	var main []string
+	for i := int64(36); i <= 39; i++ {
+		id := 48100 + i
+		main = append(main, add(&Commit{SHA: pipelineSHA(id), Title: fmt.Sprintf("Refactor handler %d", i), Author: "alice", At: ago(time.Duration(60-i) * time.Hour)}))
+		if i > 36 {
+			s.pipelines[id].Before = pipelineSHA(id - 1)
+		}
+	}
+	base := main[len(main)-1]
+	head1 := add(&Commit{SHA: demoSHA("h60a"), Title: "Fix token refresh", Author: "alice", At: ago(4 * time.Hour), Parents: []string{base}})
+	head2 := add(&Commit{SHA: demoSHA("h60b"), Title: "Fix token refresh test", Author: "alice", At: ago(3 * time.Hour), Parents: []string{head1}})
+	merge := add(&Commit{SHA: demoSHA("m60"), Title: "Merge branch 'feat/token' into 'main'", Author: "carol", At: ago(2 * time.Hour), Parents: []string{base, head2}})
+	squash := add(&Commit{SHA: demoSHA("s61"), Title: "Tidy request logging", Author: "bob", At: ago(90 * time.Minute), Parents: []string{merge}})
+	main = append(main, head1, head2, merge, squash)
+	s.pipelines[48252].Before, s.pipelines[48255].Before = base, merge
+	m := s.Merged[api+"!60"]
+	m.Commits = []string{head1, head2}
+	s.Merged[api+"!60"] = m
+
+	r0 := add(&Commit{SHA: demoSHA("r280"), Title: "Release 2.8.0", Author: "carol", At: ago(72 * time.Hour)})
+	c1 := add(&Commit{SHA: demoSHA("c131a"), Title: "Fix token refresh", Message: "Fix token refresh\n\n(cherry picked from commit " + head1 + ")", Author: "sami", At: ago(56 * time.Minute), Parents: []string{r0}})
+	c2 := add(&Commit{SHA: demoSHA("c131b"), Title: "Fix token refresh test", Message: "Fix token refresh test\n\n(cherry picked from commit " + head2 + ")", Author: "sami", At: ago(55 * time.Minute), Parents: []string{c1}})
+	c3 := add(&Commit{SHA: demoSHA("c131c"), Title: "Adjust backport for 2.8 API", Author: "sami", At: ago(54 * time.Minute), Parents: []string{c2}})
+	mb := add(&Commit{SHA: demoSHA("m131"), Title: "Merge branch 'backport/token' into 'release/2.8'", Author: "carol", At: ago(50 * time.Minute), Parents: []string{r0, c3}})
+	p1 := add(&Commit{SHA: demoSHA("p281a"), Title: "Bump version to 2.8.1", Author: "bob", At: ago(21 * time.Minute), Parents: []string{mb}})
+	p2 := add(&Commit{SHA: demoSHA("p281b"), Title: "Update changelog", Author: "bob", At: ago(20 * time.Minute), Parents: []string{p1}})
+	s.History[api] = map[string][]string{"main": main, "release/2.8": {r0, c1, c2, c3, mb, p1, p2}}
+
+	s.MRs[api] = append(s.MRs[api], MR{131, "Backport token fixes", "backport/token", "release/2.8"})
+	s.MRAuthors[api+"!131"] = "sami"
+	s.Merged[api+"!131"] = Merged{SHA: c3, MergeSHA: mb, At: ago(50 * time.Minute), By: "carol", Commits: []string{c1, c2, c3}}
+	s.Tags[api] = append(s.Tags[api], Tag{Name: "v2.8.1", SHA: p2, Contains: []string{r0, c1, c2, c3, mb, p1}})
+
+	s.Add(&Pipeline{ID: 48260, IID: 1260, Project: api, Source: "push", Status: "success", Ref: "release/2.8", SHA: mb, Before: r0, User: "carol",
+		Created: ago(50 * time.Minute), Started: ago(50 * time.Minute), Duration: 380, Commit: "Merge branch 'backport/token' into 'release/2.8'",
+		Stages: []Stage{{"build", "success"}, {"test", "success"}}})
+	s.Add(&Pipeline{ID: 48262, IID: 1262, Project: api, Source: "push", Status: "success", Ref: "release/2.8", SHA: p2, Before: mb, User: "bob",
+		Created: ago(20 * time.Minute), Started: ago(20 * time.Minute), Duration: 360, Commit: "Update changelog",
+		Stages: []Stage{{"build", "success"}, {"test", "success"}}})
 }

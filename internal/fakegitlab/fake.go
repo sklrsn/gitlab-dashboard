@@ -50,6 +50,31 @@ type Pipeline struct {
 	Stages   []Stage
 	Bridges  []Bridge
 	Jobs     []Job
+	Before   string // the branch's head before the push
+}
+
+// Merged records how a merge request landed, keyed "project!iid" in Server.Merged.
+type Merged struct {
+	SHA       string // the merge request's head
+	MergeSHA  string
+	SquashSHA string
+	At        time.Time
+	By        string
+	Commits   []string // the merge request's own commits
+}
+
+// Commit is a commit the fake knows; Server.History orders them per branch.
+type Commit struct {
+	SHA, Title, Message, Author string
+	At                          time.Time
+	Parents                     []string
+}
+
+// Tag is a tag; Contains lists other commits it contains besides SHA.
+type Tag struct {
+	Name     string
+	SHA      string
+	Contains []string
 }
 
 // MR is a merge request the fake knows, keyed by project in Server.MRs.
@@ -64,6 +89,11 @@ type Server struct {
 	MRs   map[string][]MR
 	// MRAuthors maps "project!iid" to the merge request author's username.
 	MRAuthors map[string]string
+	Merged    map[string]Merged
+	Tags      map[string][]Tag
+	// Commits by project and SHA; History lists each branch's commits, oldest first.
+	Commits map[string]map[string]*Commit
+	History map[string]map[string][]string
 	// Hidden projects exist but the token can't read them (GraphQL omits them).
 	Hidden map[string]bool
 
@@ -75,7 +105,8 @@ type Server struct {
 }
 
 func New(token string) *Server {
-	return &Server{Token: token, MRs: map[string][]MR{}, MRAuthors: map[string]string{}, Hidden: map[string]bool{}, pipelines: map[int64]*Pipeline{}, Calls: map[string]int{}}
+	return &Server{Token: token, MRs: map[string][]MR{}, MRAuthors: map[string]string{}, Merged: map[string]Merged{}, Tags: map[string][]Tag{},
+		Commits: map[string]map[string]*Commit{}, History: map[string]map[string][]string{}, Hidden: map[string]bool{}, pipelines: map[int64]*Pipeline{}, Calls: map[string]int{}}
 }
 
 func (s *Server) AddProject(path string) { s.projects = append(s.projects, path) }
@@ -164,7 +195,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var list []*Pipeline
 		s.mu.Lock()
 		for _, p := range s.pipelines {
-			if p.Project == parts[1] && (q.Get("name") == "" || p.Name == q.Get("name")) {
+			if p.Project == parts[1] && (q.Get("name") == "" || p.Name == q.Get("name")) &&
+				(q.Get("sha") == "" || p.SHA == q.Get("sha")) && (q.Get("ref") == "" || p.Ref == q.Get("ref")) {
 				list = append(list, p)
 			}
 		}
@@ -176,6 +208,128 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"source": p.Source, "ref": p.Ref, "sha": p.SHA, "created_at": p.Created,
 				"web_url": fmt.Sprintf("http://gitlab.test/%s/-/pipelines/%d", p.Project, p.ID)})
 		}
+		writeJSON(w, out)
+	case len(parts) == 3 && parts[0] == "projects" && parts[2] == "merge_requests" && q.Get("state") == "merged":
+		s.count("rest:mergedMRs")
+		out := []map[string]any{}
+		for _, mr := range s.MRs[parts[1]] {
+			if _, ok := s.Merged[fmt.Sprintf("%s!%d", parts[1], mr.IID)]; ok && mr.Target == q.Get("target_branch") {
+				out = append(out, s.mrJSON(parts[1], mr))
+			}
+		}
+		writeJSON(w, out)
+	case len(parts) == 5 && parts[0] == "projects" && parts[2] == "merge_requests" && parts[4] == "pipelines":
+		s.count("rest:mrPipelines")
+		var list []*Pipeline
+		s.mu.Lock()
+		for _, p := range s.pipelines {
+			if p.Project == parts[1] && strings.HasPrefix(p.Ref, "refs/merge-requests/"+parts[3]+"/") {
+				list = append(list, p)
+			}
+		}
+		s.mu.Unlock()
+		sort.Slice(list, func(i, j int) bool { return list[i].ID > list[j].ID })
+		out := []map[string]any{}
+		for _, p := range list {
+			out = append(out, restPipeline(p))
+		}
+		writeJSON(w, out)
+	case len(parts) == 4 && parts[0] == "projects" && parts[2] == "repository" && parts[3] == "tags":
+		s.count("rest:tags")
+		out := []map[string]any{}
+		for _, t := range s.Tags[parts[1]] {
+			out = append(out, map[string]any{"name": t.Name, "commit": map[string]any{"id": t.SHA}})
+		}
+		writeJSON(w, out)
+	case len(parts) == 5 && parts[0] == "projects" && parts[2] == "repository" && parts[3] == "commits":
+		s.count("rest:commit")
+		c := s.commit(parts[1], parts[4])
+		if c == nil {
+			http.Error(w, `{"message":"404 Commit Not Found"}`, http.StatusNotFound)
+			return
+		}
+		writeJSON(w, c)
+	case len(parts) == 6 && parts[0] == "projects" && parts[2] == "repository" && parts[3] == "commits" && parts[5] == "merge_requests":
+		s.count("rest:commitMRs")
+		out := []map[string]any{}
+		for _, mr := range s.MRs[parts[1]] {
+			m, ok := s.Merged[fmt.Sprintf("%s!%d", parts[1], mr.IID)]
+			if ok && (m.SHA == parts[4] || m.MergeSHA == parts[4] || m.SquashSHA == parts[4] || contains(m.Commits, parts[4])) {
+				out = append(out, s.mrJSON(parts[1], mr))
+			}
+		}
+		writeJSON(w, out)
+	case len(parts) == 6 && parts[0] == "projects" && parts[2] == "repository" && parts[3] == "commits" && parts[5] == "refs":
+		s.count("rest:commitRefs")
+		out := []map[string]any{}
+		if q.Get("type") == "branch" {
+			for b, hist := range s.History[parts[1]] {
+				if contains(hist, parts[4]) {
+					out = append(out, map[string]any{"type": "branch", "name": b})
+				}
+			}
+		} else {
+			for _, t := range s.Tags[parts[1]] {
+				if t.SHA == parts[4] || contains(t.Contains, parts[4]) {
+					out = append(out, map[string]any{"type": "tag", "name": t.Name})
+				}
+			}
+		}
+		writeJSON(w, out)
+	case len(parts) == 4 && parts[0] == "projects" && parts[2] == "pipelines":
+		s.count("rest:pipeline")
+		id, _ := strconv.ParseInt(parts[3], 10, 64)
+		s.mu.Lock()
+		p := s.pipelines[id]
+		s.mu.Unlock()
+		if p == nil || p.Project != parts[1] {
+			http.Error(w, `{"message":"404 Not found"}`, http.StatusNotFound)
+			return
+		}
+		m := restPipeline(p)
+		m["before_sha"] = orZeros(p.Before)
+		writeJSON(w, m)
+	case len(parts) == 4 && parts[0] == "projects" && parts[2] == "repository" && parts[3] == "commits":
+		s.count("rest:commits")
+		hist, ok := s.History[parts[1]]
+		if !ok {
+			writeJSON(w, []any{})
+			return
+		}
+		from, to, isRange := strings.Cut(q.Get("ref_name"), "..")
+		var list []string
+		if isRange {
+			for _, h := range hist {
+				if i := index(h, to); i >= 0 {
+					start := index(h, from) + 1 // 0 when from isn't on this branch
+					list = h[start : i+1]
+					break
+				}
+			}
+		} else {
+			list = hist[from]
+		}
+		since, _ := time.Parse(time.RFC3339, q.Get("since"))
+		per, _ := strconv.Atoi(q.Get("per_page"))
+		out := []map[string]any{}
+		for i := len(list) - 1; i >= 0 && (per == 0 || len(out) < per); i-- {
+			if c := s.commit(parts[1], list[i]); c != nil && !c["committed_date"].(time.Time).Before(since) {
+				out = append(out, c)
+			}
+		}
+		writeJSON(w, out)
+	case len(parts) == 4 && parts[0] == "projects" && parts[2] == "repository" && parts[3] == "branches":
+		s.count("rest:branches")
+		out := []map[string]any{}
+		for b, hist := range s.History[parts[1]] {
+			if len(hist) > 0 {
+				c := s.commit(parts[1], hist[len(hist)-1])
+				out = append(out, map[string]any{"name": b, "commit": map[string]any{"id": c["id"], "committed_date": c["committed_date"]}})
+			}
+		}
+		sort.Slice(out, func(i, j int) bool {
+			return out[i]["commit"].(map[string]any)["committed_date"].(time.Time).After(out[j]["commit"].(map[string]any)["committed_date"].(time.Time))
+		})
 		writeJSON(w, out)
 	case len(parts) == 3 && parts[0] == "projects" && parts[2] == "merge_requests":
 		s.count("rest:mergeRequests")
@@ -264,7 +418,78 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func project(path string, id int) map[string]any {
-	return map[string]any{"id": id, "path_with_namespace": path, "name_with_namespace": strings.ReplaceAll(path, "/", " / "), "web_url": "http://gitlab.test/" + path}
+	return map[string]any{"id": id, "path_with_namespace": path, "name_with_namespace": strings.ReplaceAll(path, "/", " / "), "web_url": "http://gitlab.test/" + path, "default_branch": "main"}
+}
+
+func restPipeline(p *Pipeline) map[string]any {
+	return map[string]any{"id": p.ID, "iid": p.IID, "project_id": 1, "name": nilIfEmpty(p.Name), "status": p.Status,
+		"source": p.Source, "ref": p.Ref, "sha": p.SHA, "created_at": p.Created,
+		"web_url": fmt.Sprintf("http://gitlab.test/%s/-/pipelines/%d", p.Project, p.ID)}
+}
+
+func (s *Server) mrJSON(project string, mr MR) map[string]any {
+	m := map[string]any{"id": 5000 + mr.IID, "iid": mr.IID, "title": mr.Title, "source_branch": mr.Source, "state": "opened",
+		"target_branch": mr.Target, "web_url": fmt.Sprintf("http://gitlab.test/%s/-/merge_requests/%d", project, mr.IID)}
+	key := fmt.Sprintf("%s!%d", project, mr.IID)
+	if a := s.MRAuthors[key]; a != "" {
+		m["author"] = map[string]any{"username": a, "name": titleName(a), "avatar_url": nil}
+	}
+	if mg, ok := s.Merged[key]; ok {
+		m["state"], m["sha"], m["merged_at"] = "merged", mg.SHA, mg.At
+		m["merge_commit_sha"], m["squash_commit_sha"] = nilIfEmpty(mg.MergeSHA), nilIfEmpty(mg.SquashSHA)
+		m["merged_by"] = map[string]any{"username": mg.By, "name": titleName(mg.By), "avatar_url": nil}
+	}
+	return m
+}
+
+func index(list []string, v string) int {
+	for i, x := range list {
+		if x == v {
+			return i
+		}
+	}
+	return -1
+}
+
+func orZeros(sha string) string {
+	if sha == "" {
+		return strings.Repeat("0", 40)
+	}
+	return sha
+}
+
+// commit describes a commit the fake knows, from Commits or else from its pipelines.
+func (s *Server) commit(project, sha string) map[string]any {
+	if c := s.Commits[project][sha]; c != nil {
+		msg := c.Message
+		if msg == "" {
+			msg = c.Title
+		}
+		return map[string]any{"id": sha, "short_id": sha[:8], "title": c.Title, "message": msg, "author_name": titleName(c.Author),
+			"authored_date": c.At, "committed_date": c.At, "parent_ids": orEmpty(c.Parents),
+			"web_url": fmt.Sprintf("http://gitlab.test/%s/-/commit/%s", project, sha)}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var best *Pipeline
+	for _, p := range s.pipelines {
+		if p.Project == project && p.SHA == sha && (best == nil || p.ID < best.ID) {
+			best = p
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return map[string]any{"id": sha, "short_id": sha[:8], "title": best.Commit, "message": best.Commit, "author_name": titleName(best.User),
+		"authored_date": best.Created, "committed_date": best.Created, "parent_ids": []string{},
+		"web_url": fmt.Sprintf("http://gitlab.test/%s/-/commit/%s", project, sha)}
+}
+
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 func (s *Server) graphql(w http.ResponseWriter, r *http.Request) {

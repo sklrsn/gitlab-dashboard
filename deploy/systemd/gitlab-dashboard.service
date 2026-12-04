@@ -5,7 +5,8 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=simple
+# Ready once the port is open and the block list file (if any) is written.
+Type=notify
 User=gitlab-dashboard
 Group=gitlab-dashboard
 EnvironmentFile=/etc/gitlab-dashboard/env
@@ -16,8 +17,12 @@ Environment=GITLAB_TOKEN_FILE=%d/gitlab-token
 ExecStart=/usr/local/bin/gitlab-dashboard serve
 Restart=always
 RestartSec=5
-# Created and owned by the service user; used for local state from v2 on.
+# Created and owned by the service user.
 StateDirectory=gitlab-dashboard
+# The block list (BLOCKLIST_FILE) is written in /etc/gitlab-dashboard. install.sh
+# makes that folder group-writable with the sticky bit, so the service can
+# replace its own file but not the root-owned env, token or whitelist.
+ReadWritePaths=/etc/gitlab-dashboard
 StateDirectoryMode=0700
 
 # Allow binding to ports below 1024 (e.g. LISTEN_ADDR=:443) without running as root.

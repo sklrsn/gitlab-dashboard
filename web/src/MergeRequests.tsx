@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { IconAlertTriangle, IconChevronDown, IconChevronRight, IconGitBranch, IconGitMerge, IconRepeat, IconUsers } from "@tabler/icons-react";
 import { api, type MRAuthor, type MRBranch, type MRItem, type MRReport, type MRRetries, type MRUser, type PipelineFailure, type Scope } from "./api";
 import { StatusBadge } from "./status";
+import { Fold } from "./Fold";
 import { fullTime, timeAgo } from "./format";
 import { windowOptions } from "./GroupedView";
 
@@ -66,14 +67,28 @@ export function MergeRequestsPanel({ scope, window, gitRef, refreshKey, now }: P
       ]
     : [];
 
+  const summary = rep ? (
+    <>
+      · {rep.mergeRequests} merge request{rep.mergeRequests === 1 ? "" : "s"}
+      {rep.mergeRequests > 0 && (
+        <>
+          {" "}
+          · <span className={rep.failing ? "error-text" : ""}>{rep.failing} failing</span> · {rep.neededRetries} needed retries
+        </>
+      )}
+    </>
+  ) : error ? (
+    "· unavailable"
+  ) : (
+    "· counting…"
+  );
+
   return (
-    <section className="fails mr-panel" aria-label="Merge requests">
-      <div className="fails-head">
-        <IconGitMerge size={17} className="mr-icon" aria-hidden />
-        <span className="fails-title">Merge requests</span>
+    <Fold icon={<IconGitMerge size={17} className="mr-icon" aria-hidden />} title="Merge requests" summary={summary}>
+      <div className="fold-tools">
         <span className="dim small">
-          · merge requests that ran pipelines in the {rangeLabel}
-          {gitRef && <> · from or into {gitRef}</>}
+          Merge requests that ran pipelines in the {rangeLabel}
+          {gitRef && <>, from or into {gitRef}</>}.
         </span>
       </div>
 
@@ -132,7 +147,7 @@ export function MergeRequestsPanel({ scope, window, gitRef, refreshKey, now }: P
           {gitRef && <> from or into {gitRef}</>}.
         </div>
       )}
-    </section>
+    </Fold>
   );
 }
 

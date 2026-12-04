@@ -1,0 +1,56 @@
+import { useEffect, useState } from "react";
+import { IconAlertOctagon } from "@tabler/icons-react";
+import { api, type AbuserView } from "./api";
+
+const POLL = 30_000;
+
+export const abuseText = (a: AbuserView) =>
+  a.peakTabs > 1
+    ? `${a.peakTabs} tabs · ${a.peakReloads} reloads/5m`
+    : a.peakReqPerMin > 30
+      ? `${Math.round(a.peakReqPerMin)} requests/min`
+      : a.peakReloads > 0
+        ? `${a.peakReloads} reloads/5m`
+        : a.reason;
+
+// AbuseBanner names, at the top of the page for everyone, the addresses in
+// the block list. blocking says whether the list is actually used to block.
+export function AbuseBanner({ blocking }: { blocking: boolean }) {
+  const [list, setList] = useState<AbuserView[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api
+        .abusers()
+        .then((l) => alive && setList(l))
+        .catch(() => {});
+    load();
+    const t = setInterval(() => !document.hidden && load(), POLL);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+  if (list.length === 0) return null;
+  return (
+    <div className="abuse-banner" role="alert">
+      <IconAlertOctagon size={22} className="abuse-icon" aria-hidden />
+      <div>
+        <b>Heavy dashboard use: {list.length === 1 ? "this address" : "these addresses"} {blocking ? "will be blocked" : "may be blocked"}</b>
+        <div className="abuse-sub">
+          Too many open tabs, reloads or requests for 15 minutes or more. Close extra tabs and stop reloading; blocks lift 24 hours after the last heavy use.
+        </div>
+        <div className="abuse-list">
+          {list.map((a) => (
+            <span key={a.address} className="abuse-who" title={a.reason}>
+              {a.host && <b>{a.host.split(".")[0]}</b>}
+              {a.you && <b>(you)</b>}
+              <span className="mono">{a.address}</span>
+              <span className="abuse-chip">{abuseText(a)}</span>
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

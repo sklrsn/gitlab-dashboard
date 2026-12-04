@@ -76,6 +76,9 @@ func NewService(gl *gitlab.Client, ttl time.Duration, fanout int) *Service {
 	return &Service{gl: gl, base: gl.BaseURL(), fanout: fanout, short: cache.New(ttl), long: cache.New(5 * time.Minute), now: time.Now, mrs: mrStore{m: map[string]mrEntry{}}}
 }
 
+// GitLabCallsPerMinute counts the GitLab API calls made in the last minute.
+func (s *Service) GitLabCallsPerMinute() int { return s.gl.CallsLastMinute() }
+
 func (s *Service) groupProjects(ctx context.Context, group string) ([]gitlab.Project, error) {
 	return cache.Do(ctx, s.long, "gp|"+group+"|"+strconv.Itoa(s.fanout), func(ctx context.Context) ([]gitlab.Project, error) {
 		return s.gl.GroupProjects(ctx, group, s.fanout)

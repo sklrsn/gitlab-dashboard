@@ -2,11 +2,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -17,18 +20,39 @@ import (
 	"gitlab-dashboard/internal/config"
 	"gitlab-dashboard/internal/dashboard"
 	"gitlab-dashboard/internal/gitlab"
+	"gitlab-dashboard/internal/visitors"
 )
 
 type Server struct {
-	cfg  *config.Config
-	svc  *dashboard.Service
-	ui   fs.FS
-	logo []byte
-	log  *slog.Logger
+	cfg      *config.Config
+	svc      *dashboard.Service
+	ui       fs.FS
+	logo     []byte
+	log      *slog.Logger
+	visitors *visitors.Tracker
+
+	blockFile    *visitors.BlockFile // nil until StartBlocklist, and without BLOCKLIST_FILE
+	blockFailing bool
 }
 
 func New(cfg *config.Config, svc *dashboard.Service, ui fs.FS, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, svc: svc, ui: ui, log: log}
+	// Visitors and abusers are kept in memory; host names come from reverse
+	// DNS, in the background.
+	s.visitors = visitors.New(visitors.NewMemory(visitors.MaxAddresses), visitors.NewMemoryAbusers(visitors.MaxAbusers), net.DefaultResolver.LookupAddr)
+	if svc != nil {
+		s.visitors.GitLabCalls = svc.GitLabCallsPerMinute
+	}
+	var never *visitors.PrefixFile
+	if cfg.WhitelistFile != "" {
+		never = visitors.NewPrefixFile(cfg.WhitelistFile, func(err error) { log.Warn("whitelist file", "err", err) })
+	}
+	// Trusted proxies and whitelisted addresses are never blocked: without
+	// TRUSTED_PROXIES every visitor looks like the proxy, which mustn't be blocked.
+	s.visitors.NeverBlock = func(ip string) bool {
+		a, err := netip.ParseAddr(ip)
+		return err == nil && (s.trusted(a.Unmap()) || (never != nil && never.Contains(a)))
+	}
 	if cfg.LogoFile != "" {
 		b, err := os.ReadFile(cfg.LogoFile)
 		if err != nil {
@@ -58,15 +82,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/merge-requests", s.handleMergeRequests)
 	mux.HandleFunc("GET /api/mr-failures", s.handleMRFailures)
 	mux.HandleFunc("GET /api/mr-retries", s.handleMRRetries)
+	mux.HandleFunc("GET /api/landed", s.handleLanded)
+	mux.HandleFunc("GET /api/landed-branch", s.handleLandedBranch)
+	mux.HandleFunc("GET /api/trace", s.handleTrace)
+	mux.HandleFunc("GET /api/incoming", s.handleIncoming)
+	mux.HandleFunc("GET /api/visitors", s.handleVisitors)
+	mux.HandleFunc("GET /api/abusers", s.handleAbusers)
 	mux.HandleFunc("GET /logo", s.handleLogo)
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeErr(w, http.StatusNotFound, "unknown API endpoint")
 	})
 	mux.HandleFunc("GET /", s.handleUI)
-	return s.logRequests(securityHeaders(mux))
+	return s.logRequests(s.trackVisitors(securityHeaders(mux)))
 }
 
 type configResp struct {
+	// Blocking: abusive addresses are written for the reverse proxy to block.
+	Blocking     bool          `json:"blocking"`
 	HasLogo      bool          `json:"hasLogo"`
 	GitLabURL    string        `json:"gitlabUrl"`
 	DefaultScope *config.Scope `json:"defaultScope,omitempty"`
@@ -74,6 +106,7 @@ type configResp struct {
 
 func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, configResp{
+		Blocking:     s.cfg.BlocklistFile != "",
 		HasLogo:      s.logo != nil,
 		GitLabURL:    s.cfg.GitLabURL.String(),
 		DefaultScope: s.cfg.DefaultScope,
@@ -245,6 +278,237 @@ func rangeParams(w http.ResponseWriter, q url.Values) (kind, path string, win da
 		return kind, path, win, ref, false
 	}
 	return kind, path, win, ref, true
+}
+
+// handleVisitors lists the addresses that used the dashboard in the range.
+func (s *Server) handleVisitors(w http.ResponseWriter, r *http.Request) {
+	win, err := dashboard.ParseWindow(r.URL.Query().Get("window"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var since time.Time
+	if win.Span > 0 {
+		since = time.Now().Add(-win.Span)
+	}
+	writeJSON(w, s.visitors.Report(since, s.clientIP(r)))
+}
+
+// handleAbusers lists the addresses in the block list now, for the banner.
+func (s *Server) handleAbusers(w http.ResponseWriter, r *http.Request) {
+	you := s.clientIP(r)
+	out := []visitors.AbuserView{}
+	for _, a := range s.visitors.Abusers() {
+		if a.Blocked {
+			a.You = a.Address == you
+			out = append(out, a)
+		}
+	}
+	writeJSON(w, out)
+}
+
+// StartBlocklist restores the blocks BLOCKLIST_FILE lists, so a restart
+// doesn't lift them, and writes the file once, so it exists before the
+// reverse proxy that reads it starts. It does nothing when the setting is empty.
+func (s *Server) StartBlocklist() {
+	path := s.cfg.BlocklistFile
+	if path == "" || s.blockFile != nil {
+		return
+	}
+	if entries, err := visitors.ReadBlockFile(path); err != nil {
+		s.log.Warn("reading abusive IPs file", "path", path, "err", err)
+	} else if len(entries) > 0 {
+		s.visitors.Seed(entries)
+		s.log.Info("restored blocked addresses", "path", path, "count", len(entries))
+	}
+	s.blockFile = &visitors.BlockFile{Path: path}
+	s.writeBlocklist()
+}
+
+func (s *Server) writeBlocklist() {
+	err := s.blockFile.Write(s.visitors.Blocklist(), time.Now())
+	if err != nil && !s.blockFailing {
+		s.log.Warn("writing abusive IPs file", "path", s.blockFile.Path, "err", err)
+	} else if err == nil && s.blockFailing {
+		s.log.Info("writing abusive IPs file works again", "path", s.blockFile.Path)
+	}
+	s.blockFailing = err != nil
+}
+
+// RunBlocklist keeps BLOCKLIST_FILE up to date until ctx ends.
+func (s *Server) RunBlocklist(ctx context.Context, every time.Duration) {
+	s.StartBlocklist()
+	if s.blockFile == nil {
+		return
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.writeBlocklist()
+		}
+	}
+}
+
+// trackVisitors records each page load and API call (not static files).
+func (s *Server) trackVisitors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p != "/healthz" && p != "/logo" && !strings.HasPrefix(p, "/assets/") && !strings.Contains(path.Base(p), ".") {
+			ua := r.UserAgent()
+			if len(ua) > 300 {
+				ua = ua[:300]
+			}
+			s.visitors.Record(visitors.Hit{IP: s.clientIP(r), UserAgent: ua, Tab: tabID(r.Header.Get("X-Dashboard-Tab")), Page: !strings.HasPrefix(p, "/api/")})
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// clientIP is the request's address, or, when it comes from a trusted proxy,
+// the nearest address in X-Forwarded-For that isn't a trusted proxy.
+func (s *Server) clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.Unmap()
+	if !s.trusted(addr) {
+		return addr.String()
+	}
+	var hops []string
+	for _, h := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(h, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		a, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			break // a malformed hop: stop at the last good one
+		}
+		addr = a.Unmap()
+		if !s.trusted(addr) {
+			break
+		}
+	}
+	return addr.String()
+}
+
+func (s *Server) trusted(a netip.Addr) bool {
+	for _, p := range s.cfg.TrustedProxies {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// tabID accepts the random tab ID the page sends, or "".
+func tabID(v string) string {
+	if len(v) == 0 || len(v) > 64 {
+		return ""
+	}
+	for _, c := range v {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return ""
+		}
+	}
+	return v
+}
+
+// handleLanded lists the branches that had landings (push pipelines) in the range.
+func (s *Server) handleLanded(w http.ResponseWriter, r *http.Request) {
+	kind, p, win, ref, ok := rangeParams(w, r.URL.Query())
+	if !ok {
+		return
+	}
+	out, err := s.svc.Landed(r.Context(), kind, p, win, ref)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// handleLandedBranch lists one branch's landings and the merge requests they came from.
+func (s *Server) handleLandedBranch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	kind, p, win, ref, ok := rangeParams(w, q)
+	if !ok {
+		return
+	}
+	project, branch := q.Get("in"), q.Get("branch")
+	if !config.ValidPath(project) || branch == "" || len(branch) > 255 || (kind == "project" && project != p) {
+		writeErr(w, http.StatusBadRequest, "pass the branch and the project it's in")
+		return
+	}
+	out, err := s.svc.BranchLandings(r.Context(), kind, p, win, ref, project, branch)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// handleIncoming lists the commits one landing (a merge or a push) brought in.
+func (s *Server) handleIncoming(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	project := q.Get("project")
+	pipeline, err := strconv.ParseInt(q.Get("pipeline"), 10, 64)
+	var mr int64
+	if v := q.Get("mr"); v != "" && err == nil {
+		mr, err = strconv.ParseInt(v, 10, 64)
+	}
+	if !config.ValidPath(project) || err != nil || pipeline <= 0 || mr < 0 {
+		writeErr(w, http.StatusBadRequest, "pass a valid project, pipeline and merge request number")
+		return
+	}
+	out, err := s.svc.IncomingCommits(r.Context(), project, pipeline, mr)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// handleTrace follows one commit: merge request, pipelines, children, tags.
+func (s *Server) handleTrace(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	project, sha := q.Get("project"), q.Get("sha")
+	var iid int64
+	if v := q.Get("mr"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			writeErr(w, http.StatusBadRequest, "mr must be a merge request number")
+			return
+		}
+		iid = n
+	}
+	if !config.ValidPath(project) || !isHex(sha) || len(sha) < 7 || len(sha) > 64 {
+		writeErr(w, http.StatusBadRequest, "pass a valid project and commit SHA")
+		return
+	}
+	out, err := s.svc.CommitTrace(r.Context(), project, sha, iid)
+	if err != nil {
+		s.upstreamErr(w, r, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+func isHex(s string) bool {
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // handleMergeRequests counts the range's merge requests by target branch.

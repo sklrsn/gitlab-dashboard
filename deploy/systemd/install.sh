@@ -24,7 +24,9 @@ fi
 
 install -m 0755 "$BIN_SRC" /usr/local/bin/gitlab-dashboard
 install -m 0644 "$HERE/gitlab-dashboard.service" /etc/systemd/system/gitlab-dashboard.service
-install -d -m 0750 -o root -g gitlab-dashboard "$CONF"
+# Group-writable with the sticky bit: the service can write its block list
+# (block.lst) here, but can't delete or replace root's files.
+install -d -m 1770 -o root -g gitlab-dashboard "$CONF"
 systemctl daemon-reload
 
 first_install=no

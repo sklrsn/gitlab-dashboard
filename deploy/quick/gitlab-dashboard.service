@@ -6,12 +6,14 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-EnvironmentFile=/etc/gitlab-dashboard.env
+# Ready once the port is open and the block list file (if any) is written.
+Type=notify
+EnvironmentFile=/etc/gitlab-dashboard/env
 ExecStart=/usr/local/bin/gitlab-dashboard serve
 Restart=always
 RestartSec=5
-# Run as a throwaway unprivileged user; systemd reads the env file as root first.
-DynamicUser=yes
+# Runs as root, so it can write the block list in /etc/gitlab-dashboard
+# (BLOCKLIST_FILE). For an unprivileged user, use the full setup in deploy/systemd/.
 
 [Install]
 WantedBy=multi-user.target

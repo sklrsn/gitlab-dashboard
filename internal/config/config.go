@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -27,6 +28,13 @@ type Config struct {
 	GroupFanoutLimit int
 	CacheTTL         time.Duration
 	RequestTimeout   time.Duration
+	// TrustedProxies may set X-Forwarded-For: requests from them are credited
+	// to the address they forward for (e.g. HAProxy with option forwardfor).
+	TrustedProxies []netip.Prefix
+	// BlocklistFile, when set, is kept up to date with the addresses to block
+	// (for HAProxy). WhitelistFile lists addresses never to block.
+	BlocklistFile string
+	WhitelistFile string
 }
 
 func Load(getenv func(string) string) (*Config, error) {
@@ -37,6 +45,9 @@ func Load(getenv func(string) string) (*Config, error) {
 		TLSCertFile:  getenv("TLS_CERT_FILE"),
 		TLSKeyFile:   getenv("TLS_KEY_FILE"),
 		LogoFile:     getenv("LOGO_FILE"),
+
+		BlocklistFile: getenv("BLOCKLIST_FILE"),
+		WhitelistFile: getenv("WHITELIST_FILE"),
 	}
 
 	raw := strings.TrimRight(getenv("GITLAB_URL"), "/")
@@ -56,6 +67,12 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	c.GitLabToken = token
 
+	for name, p := range map[string]string{"BLOCKLIST_FILE": c.BlocklistFile, "WHITELIST_FILE": c.WhitelistFile} {
+		if p != "" && !strings.HasPrefix(p, "/") {
+			errs = append(errs, fmt.Errorf("%s must be an absolute path", name))
+		}
+	}
+
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		errs = append(errs, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be set together"))
 	}
@@ -72,7 +89,30 @@ func Load(getenv func(string) string) (*Config, error) {
 	c.CacheTTL = durEnv(getenv, "CACHE_TTL", 10*time.Second, &errs)
 	c.RequestTimeout = durEnv(getenv, "GITLAB_TIMEOUT", 20*time.Second, &errs)
 
+	for _, f := range strings.FieldsFunc(getenv("TRUSTED_PROXIES"), func(r rune) bool { return r == ',' || r == ' ' }) {
+		p, err := ParsePrefix(f)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP address or CIDR range", f))
+			continue
+		}
+		c.TrustedProxies = append(c.TrustedProxies, p)
+	}
+
 	return c, errors.Join(errs...)
+}
+
+// ParsePrefix accepts an IP address (as a one-address range) or a CIDR range.
+func ParsePrefix(s string) (netip.Prefix, error) {
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		return p.Masked(), err
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()), nil
 }
 
 // ParseScope accepts "group:path/to/group" or "project:path/to/project".

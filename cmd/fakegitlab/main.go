@@ -21,5 +21,7 @@ func main() {
 	now := time.Now()
 	srv := fakegitlab.Demo(*token, now)
 	fakegitlab.AddMergeRequestDemo(srv, now)
+	fakegitlab.AddLandingDemo(srv, now)
+	fakegitlab.AddCherryPickDemo(srv, now)
 	log.Fatal(http.ListenAndServe(*addr, srv))
 }

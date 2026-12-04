@@ -16,6 +16,8 @@ import (
 	"gitlab-dashboard/internal/gitlab"
 	"gitlab-dashboard/internal/server"
 	"gitlab-dashboard/web"
+	"net"
+	"strings"
 )
 
 // Set at build time with -ldflags "-X main.version=... -X main.commit=...".
@@ -52,6 +54,25 @@ func main() {
 	}
 }
 
+// sdNotify sends a state to systemd when it started the service with
+// Type=notify (NOTIFY_SOCKET is set); otherwise it does nothing.
+func sdNotify(state string) error {
+	sock := os.Getenv("NOTIFY_SOCKET")
+	if sock == "" {
+		return nil
+	}
+	if strings.HasPrefix(sock, "@") {
+		sock = "\x00" + sock[1:] // abstract socket
+	}
+	c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: sock, Net: "unixgram"})
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_, err = c.Write([]byte(state))
+	return err
+}
+
 func serve() error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	cfg, err := config.Load(os.Getenv)
@@ -79,16 +100,27 @@ func serve() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The block list file must exist before anything that reads it starts:
+	// write it, open the port, then tell systemd we're ready (Type=notify).
+	srv.StartBlocklist()
+	go srv.RunBlocklist(ctx, 15*time.Second)
+	ln, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		return err
+	}
 	errc := make(chan error, 1)
 	go func() {
 		tls := cfg.TLSCertFile != ""
 		log.Info("starting", "version", version, "addr", cfg.ListenAddr, "tls", tls, "gitlab", cfg.GitLabURL.String())
 		if tls {
-			errc <- hs.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile)
+			errc <- hs.ServeTLS(ln, cfg.TLSCertFile, cfg.TLSKeyFile)
 		} else {
-			errc <- hs.ListenAndServe()
+			errc <- hs.Serve(ln)
 		}
 	}()
+	if err := sdNotify("READY=1"); err != nil {
+		log.Warn("telling systemd the service is ready", "err", err)
+	}
 
 	select {
 	case err := <-errc:
