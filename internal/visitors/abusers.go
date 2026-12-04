@@ -44,7 +44,8 @@ type Abuser struct {
 // AbuserStore keeps abuser history. Implementations must be safe for concurrent use.
 type AbuserStore interface {
 	// Note records that ip was abusive at at, with what it was doing then.
-	Note(ip string, at time.Time, tabs, reloads int, reqPerMin float64, reason string)
+	// It reports whether this starts a new episode (a first, or a return after a break).
+	Note(ip string, at time.Time, tabs, reloads int, reqPerMin float64, reason string) (started bool)
 	List() []Abuser
 	// Expire forgets addresses last abusive before before.
 	Expire(before time.Time)
@@ -63,7 +64,7 @@ func NewMemoryAbusers(max int) *MemoryAbusers {
 	return &MemoryAbusers{Max: max, m: map[string]*Abuser{}}
 }
 
-func (s *MemoryAbusers) Note(ip string, at time.Time, tabs, reloads int, reqPerMin float64, reason string) {
+func (s *MemoryAbusers) Note(ip string, at time.Time, tabs, reloads int, reqPerMin float64, reason string) (started bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a := s.m[ip]
@@ -82,6 +83,7 @@ func (s *MemoryAbusers) Note(ip string, at time.Time, tabs, reloads int, reqPerM
 	}
 	if a.Episodes == 0 || at.Sub(a.Last) > episodeGap {
 		a.Episodes++
+		started = true
 	}
 	if at.After(a.Last) {
 		a.Last = at
@@ -92,6 +94,7 @@ func (s *MemoryAbusers) Note(ip string, at time.Time, tabs, reloads int, reqPerM
 	if reason != "" {
 		a.Reason = reason
 	}
+	return started
 }
 
 func (s *MemoryAbusers) List() []Abuser {
@@ -223,9 +226,11 @@ func ReadBlockFile(path string) ([]BlockEntry, error) {
 }
 
 // PrefixFile is a hand-edited list of addresses and CIDR ranges, one per
-// line, # for comments. Edits are picked up within recheck, no restart needed.
+// line, # for comments. Edits are picked up within Recheck, no restart needed.
 type PrefixFile struct {
 	Path string
+	// Recheck is how often the file is checked for edits (0: 15 seconds).
+	Recheck time.Duration
 	// OnError is told about unreadable files and lines that aren't addresses.
 	OnError func(error)
 
@@ -247,7 +252,11 @@ func NewPrefixFile(path string, onError func(error)) *PrefixFile {
 func (p *PrefixFile) Contains(a netip.Addr) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if now := p.now(); p.checked.IsZero() || now.Sub(p.checked) >= recheck {
+	every := p.Recheck
+	if every <= 0 {
+		every = recheck
+	}
+	if now := p.now(); p.checked.IsZero() || now.Sub(p.checked) >= every {
 		p.checked = now
 		p.reloadLocked()
 	}

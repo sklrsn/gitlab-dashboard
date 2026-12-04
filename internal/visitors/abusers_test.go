@@ -218,3 +218,28 @@ func TestWhitelistFile(t *testing.T) {
 		t.Errorf("no new errors: %v", errors.Join(errs...))
 	}
 }
+
+func TestNewEpisodeIsAnnounced(t *testing.T) {
+	now := t0
+	tr := newTracker(NewMemory(MaxAddresses), nil, &now)
+	calls := 0
+	tr.OnNewEpisode = func() { calls++ }
+	burst := func(from int) {
+		for i := range 31 {
+			now = t0.Add(time.Duration(from+i) * time.Second)
+			tr.Record(Hit{IP: "10.0.0.7", Page: true, At: now})
+		}
+	}
+	burst(0)
+	if calls != 1 {
+		t.Errorf("first episode: %d calls", calls)
+	}
+	burst(31) // still the same episode
+	if calls != 1 {
+		t.Errorf("same episode announced again: %d calls", calls)
+	}
+	burst(3600) // an hour later: a new episode
+	if calls != 2 {
+		t.Errorf("new episode: %d calls", calls)
+	}
+}

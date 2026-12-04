@@ -31,6 +31,9 @@ type Tracker struct {
 	// NeverBlock, when set, names addresses that must never be blocked
 	// (trusted proxies, shared office or VPN addresses).
 	NeverBlock func(ip string) bool
+	// OnNewEpisode, when set, is told when an address turns abusive (again),
+	// so the block list can be written at once rather than at the next tick.
+	OnNewEpisode func()
 
 	mu        sync.Mutex
 	lastSweep time.Time
@@ -117,7 +120,9 @@ func (t *Tracker) check(ip string, now time.Time) {
 	default:
 		return
 	}
-	t.abusers.Note(ip, now, e.RecentTabs, e.RecentPages, rpm, reason)
+	if t.abusers.Note(ip, now, e.RecentTabs, e.RecentPages, rpm, reason) && t.OnNewEpisode != nil {
+		t.OnNewEpisode()
+	}
 }
 
 func since(on bool, from, now time.Time) time.Time {

@@ -47,31 +47,42 @@ The list is kept in memory and starts empty when the service restarts. It stays 
 
 ### Blocking abusers with HAProxy
 
-With `BLOCKLIST_FILE` set, the dashboard keeps that file listing the addresses to block: one per line, after comment lines saying when each block runs out. It's rewritten only when the list changes and swapped in whole; after a restart the dashboard reads it back, so blocks keep their end times. Trusted proxies and addresses in `WHITELIST_FILE` (one IP or CIDR range per line, `#` comments, edits picked up within 15 seconds) are never listed: without the first, a missing `TRUSTED_PROXIES` would get HAProxy itself, and so everyone, blocked. On the VM running both:
+With `BLOCKLIST_FILE` set, the dashboard keeps that file listing the addresses to block: one per line, after comment lines saying when each block runs out. It's rewritten only when the list changes and swapped in whole; after a restart the dashboard reads it back, so blocks keep their end times. Trusted proxies and addresses in `WHITELIST_FILE` (one IP or CIDR range per line, `#` comments, edits picked up without a restart) are never listed: without the first, a missing `TRUSTED_PROXIES` would get HAProxy itself, and so everyone, blocked.
+
+Two services do the work, with HAProxy on the same VM:
+
+```
+gitlab-dashboard.service            producer: writes /etc/gitlab-dashboard/block.lst
+gitlab-dashboard-blocklist.service  consumer: once a minute, copies it to /etc/haproxy/block.lst
+                                    if it changed, and reloads HAProxy if it's running
+haproxy.service                     reads /etc/haproxy/block.lst on start and reload
+```
+
+The dashboard depends on nothing. The consumer starts after it (`Requires=` and `After=`), and because the dashboard only reports "started" once `block.lst` is written (`Type=notify`), the file is always there when the consumer begins. A reload keeps open connections. The dashboard writes a new abuser to `block.lst` at once, so it's blocked in HAProxy within about a minute. `WHITELIST_SYNC_INTERVAL` in the env file (default `15s`, from 5s to 1h) sets how often the dashboard re-reads `whitelist.lst` and refreshes `block.lst` for whitelist edits and blocks that ran out; those reach HAProxy within that interval plus a minute. On the VM, from a copy of the repo (`deploy/quick/` holds all four files):
 
 ```bash
-# Dashboard: the file, and addresses never to block
+# Dashboard: settings, whitelist, unit
 echo 'BLOCKLIST_FILE=/etc/gitlab-dashboard/block.lst' | sudo tee -a /etc/gitlab-dashboard/env
 echo 'WHITELIST_FILE=/etc/gitlab-dashboard/whitelist.lst' | sudo tee -a /etc/gitlab-dashboard/env
-sudo install -D -m 644 deploy/haproxy/whitelist.lst.example /etc/gitlab-dashboard/whitelist.lst
-sudo install -m 644 deploy/quick/gitlab-dashboard.service /etc/systemd/system/   # runs as root, Type=notify
+sudo install -m 644 deploy/quick/whitelist.lst /etc/gitlab-dashboard/whitelist.lst
+sudo install -m 644 deploy/quick/gitlab-dashboard.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl restart gitlab-dashboard
 
-# HAProxy: start after the dashboard, and reload when the list changes
-sudo install -D -m 644 deploy/haproxy/wait-for-gitlab-dashboard.conf /etc/systemd/system/haproxy.service.d/wait-for-gitlab-dashboard.conf
-sudo install -m 644 deploy/haproxy/gitlab-dashboard-blocklist.path deploy/haproxy/gitlab-dashboard-blocklist.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now gitlab-dashboard-blocklist.path
+# HAProxy's copy: an empty one first, so HAProxy can always start, then the consumer
+sudo install -m 644 deploy/quick/block.lst /etc/haproxy/block.lst
+sudo install -m 644 deploy/quick/gitlab-dashboard-blocklist.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now gitlab-dashboard-blocklist
 ```
 
-Then, in the HAProxy frontend for the dashboard (with `option forwardfor`, and the dashboard's `TRUSTED_PROXIES` set to HAProxy's address):
+Then, in the HAProxy frontend for the dashboard (with `option forwardfor`, and the dashboard's `TRUSTED_PROXIES` set to HAProxy's address), and `sudo haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`:
 
 ```
-http-request deny deny_status 429 if { src -f /etc/gitlab-dashboard/block.lst }
+http-request deny deny_status 429 if { src -f /etc/haproxy/block.lst }
 ```
 
-Both lists live in `/etc/gitlab-dashboard`: `whitelist.lst` is yours to edit, `block.lst` is written by the dashboard (don't edit it; remove an address by adding it to the whitelist). HAProxy refuses to start when `block.lst` is missing, so the dashboard writes it before telling systemd it has started, and the drop-in makes HAProxy wait for that. The path unit reloads HAProxy (open connections are kept) each time the list changes.
+`whitelist.lst` is yours to edit; `block.lst` is written by the dashboard (don't edit it; remove an address by adding it to the whitelist). HAProxy reads its copy as root while loading its config, so root ownership and mode 644 are enough.
 
-The quick unit runs as root so it can write in `/etc/gitlab-dashboard`. The full setup runs as the `gitlab-dashboard` user: `install.sh` makes the folder group-writable for it with the sticky bit (`1770`), so it can replace its own `block.lst` but can't delete or replace the root-owned env file, token or whitelist. On an existing full install, run `sudo chmod 1770 /etc/gitlab-dashboard` once, or reinstall the unit with `install.sh`. The Docker setup doesn't write the file: its containers are read-only.
+The quick unit runs as root so it can write in `/etc/gitlab-dashboard`. The full setup runs as the `gitlab-dashboard` user: `install.sh` makes the folder group-writable for it with the sticky bit (`1770`), so it can replace its own `block.lst` but can't delete or replace the root-owned env file, token or whitelist. On an existing full install, run `sudo chmod 1770 /etc/gitlab-dashboard` once, or reinstall the unit with `install.sh`. The same consumer service works with it. The Docker setup doesn't write the file: its containers are read-only.
 
 ### Group by
 
@@ -118,6 +129,7 @@ All settings are environment variables. See [`deploy/env.example`](deploy/env.ex
 | `GITLAB_TIMEOUT` | `20s` | per-request timeout to GitLab |
 | `TRUSTED_PROXIES` | | reverse proxies (IPs or CIDR ranges, comma-separated) whose `X-Forwarded-For` is believed, for Visitors |
 | `BLOCKLIST_FILE` | | file kept up to date with the addresses to block, for HAProxy, e.g. `/etc/gitlab-dashboard/block.lst` |
+| `WHITELIST_SYNC_INTERVAL` | `15s` | how often the whitelist is re-read and the block list refreshed for whitelist edits and expired blocks (new abusers are written at once) |
 | `WHITELIST_FILE` | | file of addresses and CIDR ranges never to block, one per line, e.g. `/etc/gitlab-dashboard/whitelist.lst` |
 
 ## Build

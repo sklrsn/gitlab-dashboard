@@ -35,6 +35,10 @@ type Config struct {
 	// (for HAProxy). WhitelistFile lists addresses never to block.
 	BlocklistFile string
 	WhitelistFile string
+	// WhitelistSyncInterval is how often the whitelist is re-read and the
+	// block list refreshed for whitelist edits and expired blocks. New
+	// abusers are written at once.
+	WhitelistSyncInterval time.Duration
 }
 
 func Load(getenv func(string) string) (*Config, error) {
@@ -88,6 +92,11 @@ func Load(getenv func(string) string) (*Config, error) {
 	c.GroupFanoutLimit = intEnv(getenv, "GROUP_FANOUT_LIMIT", 50, 1, 200, &errs)
 	c.CacheTTL = durEnv(getenv, "CACHE_TTL", 10*time.Second, &errs)
 	c.RequestTimeout = durEnv(getenv, "GITLAB_TIMEOUT", 20*time.Second, &errs)
+	c.WhitelistSyncInterval = durEnv(getenv, "WHITELIST_SYNC_INTERVAL", 15*time.Second, &errs)
+	if c.WhitelistSyncInterval < 5*time.Second || c.WhitelistSyncInterval > time.Hour {
+		errs = append(errs, errors.New("WHITELIST_SYNC_INTERVAL must be between 5s and 1h"))
+		c.WhitelistSyncInterval = 15 * time.Second
+	}
 
 	for _, f := range strings.FieldsFunc(getenv("TRUSTED_PROXIES"), func(r rune) bool { return r == ',' || r == ' ' }) {
 		p, err := ParsePrefix(f)

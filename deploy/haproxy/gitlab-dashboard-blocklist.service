@@ -1,7 +1,0 @@
-[Unit]
-Description=Reload HAProxy for gitlab-dashboard's block list
-
-[Service]
-Type=oneshot
-# A reload keeps open connections; HAProxy re-reads the list.
-ExecStart=/bin/systemctl reload haproxy.service

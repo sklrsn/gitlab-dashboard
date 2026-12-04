@@ -65,9 +65,17 @@ func TestProxyAndBlockSettings(t *testing.T) {
 		c.BlocklistFile != "/etc/gitlab-dashboard/block.lst" || c.WhitelistFile != "/etc/gitlab-dashboard/whitelist.lst" {
 		t.Errorf("parsed: %+v", c)
 	}
-	base["TRUSTED_PROXIES"], base["BLOCKLIST_FILE"] = "haproxy.local", "block.lst"
+	if c.WhitelistSyncInterval != 15*time.Second {
+		t.Errorf("default interval: %v", c.WhitelistSyncInterval)
+	}
+	base["WHITELIST_SYNC_INTERVAL"] = "2m"
+	if c, err := Load(env(base)); err != nil || c.WhitelistSyncInterval != 2*time.Minute {
+		t.Errorf("interval: %v %v", c, err)
+	}
+	base["TRUSTED_PROXIES"], base["BLOCKLIST_FILE"], base["WHITELIST_SYNC_INTERVAL"] = "haproxy.local", "block.lst", "1s"
 	_, err = Load(env(base))
-	if err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") || !strings.Contains(err.Error(), "BLOCKLIST_FILE must be an absolute path") {
+	if err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") || !strings.Contains(err.Error(), "BLOCKLIST_FILE must be an absolute path") ||
+		!strings.Contains(err.Error(), "WHITELIST_SYNC_INTERVAL must be between 5s and 1h") {
 		t.Errorf("errors: %v", err)
 	}
 }

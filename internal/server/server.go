@@ -33,6 +33,7 @@ type Server struct {
 
 	blockFile    *visitors.BlockFile // nil until StartBlocklist, and without BLOCKLIST_FILE
 	blockFailing bool
+	blockKick    chan struct{} // a new abuser: write the block list now
 }
 
 func New(cfg *config.Config, svc *dashboard.Service, ui fs.FS, log *slog.Logger) (*Server, error) {
@@ -46,9 +47,17 @@ func New(cfg *config.Config, svc *dashboard.Service, ui fs.FS, log *slog.Logger)
 	var never *visitors.PrefixFile
 	if cfg.WhitelistFile != "" {
 		never = visitors.NewPrefixFile(cfg.WhitelistFile, func(err error) { log.Warn("whitelist file", "err", err) })
+		never.Recheck = cfg.WhitelistSyncInterval
 	}
 	// Trusted proxies and whitelisted addresses are never blocked: without
 	// TRUSTED_PROXIES every visitor looks like the proxy, which mustn't be blocked.
+	s.blockKick = make(chan struct{}, 1)
+	s.visitors.OnNewEpisode = func() {
+		select {
+		case s.blockKick <- struct{}{}:
+		default: // a write is already due
+		}
+	}
 	s.visitors.NeverBlock = func(ip string) bool {
 		a, err := netip.ParseAddr(ip)
 		return err == nil && (s.trusted(a.Unmap()) || (never != nil && never.Contains(a)))
@@ -335,7 +344,9 @@ func (s *Server) writeBlocklist() {
 	s.blockFailing = err != nil
 }
 
-// RunBlocklist keeps BLOCKLIST_FILE up to date until ctx ends.
+// RunBlocklist keeps BLOCKLIST_FILE up to date until ctx ends: at once for
+// a new abuser, and every WHITELIST_SYNC_INTERVAL for whitelist edits and
+// blocks that ran out.
 func (s *Server) RunBlocklist(ctx context.Context, every time.Duration) {
 	s.StartBlocklist()
 	if s.blockFile == nil {
@@ -348,6 +359,8 @@ func (s *Server) RunBlocklist(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			s.writeBlocklist()
+		case <-s.blockKick:
 			s.writeBlocklist()
 		}
 	}

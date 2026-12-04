@@ -103,7 +103,7 @@ func serve() error {
 	// The block list file must exist before anything that reads it starts:
 	// write it, open the port, then tell systemd we're ready (Type=notify).
 	srv.StartBlocklist()
-	go srv.RunBlocklist(ctx, 15*time.Second)
+	go srv.RunBlocklist(ctx, cfg.WhitelistSyncInterval)
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return err

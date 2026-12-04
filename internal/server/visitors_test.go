@@ -135,3 +135,33 @@ func TestBlocklistOffWithoutFile(t *testing.T) {
 		t.Fatal("RunBlocklist should return at once when BLOCKLIST_FILE is unset")
 	}
 }
+
+func TestNewAbuserWrittenAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "block.lst")
+	cfg := &config.Config{BlocklistFile: path}
+	s, err := New(cfg, nil, fstest.MapFS{"index.html": {Data: []byte("x")}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.RunBlocklist(ctx, time.Hour) // the interval alone would never get there
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	for range 31 { // a reload burst
+		resp, err := http.Get(ts.URL + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, _ := os.ReadFile(path); strings.Contains(string(b), "\n127.0.0.1\n") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	b, _ := os.ReadFile(path)
+	t.Errorf("new abuser not written at once:\n%s", b)
+}
