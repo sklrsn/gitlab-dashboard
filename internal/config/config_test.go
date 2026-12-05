@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,5 +78,32 @@ func TestProxyAndBlockSettings(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") || !strings.Contains(err.Error(), "BLOCKLIST_FILE must be an absolute path") ||
 		!strings.Contains(err.Error(), "WHITELIST_SYNC_INTERVAL must be between 5s and 1h") {
 		t.Errorf("errors: %v", err)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	base := map[string]string{"GITLAB_URL": "https://g.example.com", "GITLAB_TOKEN": "t"}
+	c, err := Load(env(base))
+	if err != nil || c.MaxTabs != 3 || c.MaxReloads != 15 || fmt.Sprint(c.BlockDurations) != "[1h0m0s 6h0m0s 24h0m0s]" {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	base["MAX_TABS"], base["MAX_RELOADS"], base["BLOCK_DURATIONS"] = "5", "40", "30m, 2h"
+	if c, err = Load(env(base)); err != nil || c.MaxTabs != 5 || c.MaxReloads != 40 || fmt.Sprint(c.BlockDurations) != "[30m0s 2h0m0s]" {
+		t.Errorf("set: %+v %v", c, err)
+	}
+	for _, bad := range []string{"1h,soon", "30s", "1000h", "1h,,2h"} {
+		base["MAX_TABS"], base["MAX_RELOADS"], base["BLOCK_DURATIONS"] = "0", "x", bad
+		c, err = Load(env(base))
+		if err == nil || !strings.Contains(err.Error(), "MAX_TABS must be") || !strings.Contains(err.Error(), "MAX_RELOADS must be") ||
+			!strings.Contains(err.Error(), "BLOCK_DURATIONS must be") || strings.Count(err.Error(), "BLOCK_DURATIONS") != 1 {
+			t.Errorf("%q: %v", bad, err)
+		}
+		if c.MaxTabs != 3 || c.MaxReloads != 15 || len(c.BlockDurations) != 3 {
+			t.Errorf("%q: falls back to the defaults: %+v", bad, c)
+		}
+	}
+	base["MAX_TABS"], base["MAX_RELOADS"], base["BLOCK_DURATIONS"] = "", "", strings.Repeat("1h,", 11)+"1h"
+	if c, err = Load(env(base)); err == nil || len(c.BlockDurations) != 10 {
+		t.Errorf("too many: %d %v", len(c.BlockDurations), err)
 	}
 }

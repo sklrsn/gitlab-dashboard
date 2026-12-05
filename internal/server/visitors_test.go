@@ -75,10 +75,13 @@ func TestVisitorsEndpoint(t *testing.T) {
 		t.Fatalf("report: %+v", rep)
 	}
 	v := rep.Visitors[0]
-	// 4 counted requests plus this one; 2 tabs make it heavy. The latest
+	// 4 counted requests plus this one; 2 tabs are allowed. The latest
 	// User-Agent wins: this request's.
-	if !v.You || v.Address != "127.0.0.1" || v.Reloads != 1 || v.Tabs != 2 || !v.Heavy || v.Requests != 5 || v.Browser != "Go-http-client" {
+	if !v.You || v.Address != "127.0.0.1" || v.Reloads != 1 || v.Tabs != 2 || v.Heavy || v.Requests != 5 || v.Browser != "Go-http-client" {
 		t.Errorf("visitor: %+v", v)
+	}
+	if rep.MaxTabs != 3 || rep.MaxReloads != 15 || rep.MaxReqPerMin != 45 {
+		t.Errorf("default limits: %+v", rep)
 	}
 	if r, _ := get(t, ts, "/api/visitors?window=nope"); r.StatusCode != 400 {
 		t.Errorf("bad window: %d", r.StatusCode)
@@ -138,7 +141,7 @@ func TestBlocklistOffWithoutFile(t *testing.T) {
 
 func TestNewAbuserWrittenAtOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "block.lst")
-	cfg := &config.Config{BlocklistFile: path}
+	cfg := &config.Config{BlocklistFile: path, MaxTabs: 3, MaxReloads: 4, BlockDurations: []time.Duration{2 * time.Hour}}
 	s, err := New(cfg, nil, fstest.MapFS{"index.html": {Data: []byte("x")}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +151,8 @@ func TestNewAbuserWrittenAtOnce(t *testing.T) {
 	go s.RunBlocklist(ctx, time.Hour) // the interval alone would never get there
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
-	for range 31 { // a reload burst
+	start := time.Now()
+	for range 5 { // a reload burst, over the configured 4
 		resp, err := http.Get(ts.URL + "/")
 		if err != nil {
 			t.Fatal(err)
@@ -158,6 +162,10 @@ func TestNewAbuserWrittenAtOnce(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if b, _ := os.ReadFile(path); strings.Contains(string(b), "\n127.0.0.1\n") {
+			got, _ := visitors.ReadBlockFile(path, 0)
+			if len(got) != 1 || got[0].Until.Before(start.Add(2*time.Hour-time.Second)) || got[0].Until.After(time.Now().Add(2*time.Hour)) {
+				t.Errorf("blocked for the configured 2 hours: %+v", got)
+			}
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

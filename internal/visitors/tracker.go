@@ -15,8 +15,6 @@ const (
 	// MaxAddresses caps the addresses kept in memory.
 	MaxAddresses = 1000
 	sweepEvery   = 5 * time.Minute
-	// Heavy: more than one tab open, or more than this many page loads in Recent.
-	heavyReloads = 10
 )
 
 // Tracker records hits, spots abusers and builds the Visitors report.
@@ -34,19 +32,22 @@ type Tracker struct {
 	// OnNewEpisode, when set, is told when an address turns abusive (again),
 	// so the block list can be written at once rather than at the next tick.
 	OnNewEpisode func()
+	// Limits say when an address is heavy or abusive, and how long it's blocked.
+	Limits Limits
 
 	mu        sync.Mutex
 	lastSweep time.Time
 	watch     map[string]*watch
 }
 
-// watch follows how long an address has been heavy or busy without a break.
-type watch struct{ heavySince, busySince, seen time.Time }
+// watch follows how long an address has had too many tabs, or too many
+// requests, without a break.
+type watch struct{ tabsSince, busySince, seen time.Time }
 
 // New makes a Tracker over store and abusers; lookup resolves addresses to
 // host names (nil: no host names).
 func New(store Store, abusers AbuserStore, lookup Lookup) *Tracker {
-	t := &Tracker{store: store, abusers: abusers, now: time.Now, watch: map[string]*watch{}}
+	t := &Tracker{store: store, abusers: abusers, now: time.Now, watch: map[string]*watch{}, Limits: DefaultLimits()}
 	t.started = t.now()
 	t.lastSweep = t.started
 	if lookup != nil {
@@ -84,16 +85,18 @@ func (t *Tracker) Record(h Hit) {
 	}
 }
 
-// check notes ip as an abuser if it has been heavy or busy for SustainFor,
-// or reloads in a burst.
+// check notes ip as an abuser if it reloads more than MaxReloads times in
+// Recent, or keeps more than MaxTabs tabs open, or more than MaxReqPerMin
+// requests a minute going, for SustainFor.
 func (t *Tracker) check(ip string, now time.Time) {
 	e, ok := t.store.Entry(ip, now)
 	if !ok {
 		return
 	}
-	heavy := e.RecentTabs > 1 || e.RecentPages > heavyReloads
+	l := t.Limits
+	tooManyTabs := e.RecentTabs > l.MaxTabs
 	rpm := float64(e.RecentReqs) / Recent.Minutes()
-	busy := rpm > busyPerMin
+	busy := rpm > float64(l.MaxReqPerMin())
 	t.mu.Lock()
 	w := t.watch[ip]
 	if w == nil {
@@ -101,26 +104,24 @@ func (t *Tracker) check(ip string, now time.Time) {
 		t.watch[ip] = w
 	}
 	w.seen = now
-	w.heavySince = since(heavy, w.heavySince, now)
+	w.tabsSince = since(tooManyTabs, w.tabsSince, now)
 	w.busySince = since(busy, w.busySince, now)
-	sustainedHeavy := heavy && now.Sub(w.heavySince) >= SustainFor
+	sustainedTabs := tooManyTabs && now.Sub(w.tabsSince) >= SustainFor
 	sustainedBusy := busy && now.Sub(w.busySince) >= SustainFor
 	t.mu.Unlock()
 
 	var reason string
 	switch {
-	case e.RecentPages > burstReloads:
+	case e.RecentPages > l.MaxReloads:
 		reason = fmt.Sprintf("%d reloads in 5 minutes", e.RecentPages)
-	case sustainedHeavy && e.RecentTabs > 1:
+	case sustainedTabs:
 		reason = fmt.Sprintf("%d tabs open for %s+", e.RecentTabs, humanMin(SustainFor))
-	case sustainedHeavy:
-		reason = fmt.Sprintf("reloading for %s+", humanMin(SustainFor))
 	case sustainedBusy:
 		reason = fmt.Sprintf("%.0f requests a minute for %s+", rpm, humanMin(SustainFor))
 	default:
 		return
 	}
-	if t.abusers.Note(ip, now, e.RecentTabs, e.RecentPages, rpm, reason) && t.OnNewEpisode != nil {
+	if t.abusers.Note(ip, now, e.RecentTabs, e.RecentPages, rpm, reason, l.Block) && t.OnNewEpisode != nil {
 		t.OnNewEpisode()
 	}
 }
@@ -143,18 +144,18 @@ func (t *Tracker) Seed(entries []BlockEntry) {
 	now := t.now()
 	for _, e := range entries {
 		if e.Until.After(now) {
-			t.abusers.Note(e.IP, e.Until.Add(-BlockFor), 0, 0, 0, "listed before the last restart")
+			t.abusers.Restore(e.IP, now, e.Until)
 		}
 	}
 }
 
-// Blocklist lists the addresses abusive within BlockFor, whitelisted ones left out.
+// Blocklist lists the addresses whose block hasn't run out, whitelisted ones left out.
 func (t *Tracker) Blocklist() []BlockEntry {
 	now := t.now()
 	var out []BlockEntry
 	for _, a := range t.abusers.List() {
-		if until := a.Last.Add(BlockFor); now.Before(until) && !t.never(a.IP) {
-			out = append(out, BlockEntry{IP: a.IP, Until: until})
+		if now.Before(a.Until) && !t.never(a.IP) {
+			out = append(out, BlockEntry{IP: a.IP, Until: a.Until})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
@@ -193,7 +194,7 @@ func (t *Tracker) Abusers() []AbuserView {
 		if t.names != nil {
 			v.Host = t.names.Name(a.IP)
 		}
-		if until := a.Last.Add(BlockFor); !v.Never && now.Before(until) {
+		if until := a.Until; !v.Never && now.Before(until) {
 			v.Blocked, v.Until = true, &until
 		}
 		out = append(out, v)
@@ -219,6 +220,10 @@ type Report struct {
 	// Abusers: history, blocked first; Blocked counts those in the block list.
 	Abusers []AbuserView `json:"abusers"`
 	Blocked int          `json:"blocked"`
+	// The limits in force, for the page to explain them.
+	MaxTabs      int `json:"maxTabs"`
+	MaxReloads   int `json:"maxReloads"`
+	MaxReqPerMin int `json:"maxReqPerMin"`
 }
 
 type Visitor struct {
@@ -239,7 +244,7 @@ type Visitor struct {
 // you is the caller's own address.
 func (t *Tracker) Report(since time.Time, you string) Report {
 	now := t.now()
-	out := Report{Since: t.started, Visitors: []Visitor{}}
+	out := Report{Since: t.started, Visitors: []Visitor{}, MaxTabs: t.Limits.MaxTabs, MaxReloads: t.Limits.MaxReloads, MaxReqPerMin: t.Limits.MaxReqPerMin()}
 	total, top := 0, 0
 	for _, e := range t.store.Entries(now) {
 		total += e.RecentReqs
@@ -252,7 +257,7 @@ func (t *Tracker) Report(since time.Time, you string) Report {
 		if t.names != nil {
 			v.Host = t.names.Name(e.IP)
 		}
-		v.Heavy = v.Tabs > 1 || v.Reloads > heavyReloads
+		v.Heavy = v.Tabs > t.Limits.MaxTabs || v.Reloads > t.Limits.MaxReloads
 		if v.Heavy {
 			out.Heavy++
 		}

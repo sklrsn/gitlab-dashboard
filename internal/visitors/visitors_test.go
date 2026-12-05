@@ -28,13 +28,13 @@ func TestHeavyVisitors(t *testing.T) {
 	for i := range 10 {
 		tr.Record(Hit{IP: "10.0.0.1", Tab: "a1", At: at(150 + 10*i)})
 	}
-	// B: three tabs open.
-	for i, tab := range []string{"b1", "b2", "b3"} {
+	// B: four tabs open.
+	for i, tab := range []string{"b1", "b2", "b3", "b4"} {
 		tr.Record(Hit{IP: "10.0.0.2", Tab: tab, Page: true, At: at(200 + i)})
 	}
-	// C: 12 page loads in 4 minutes, as from someone pressing reload.
-	for i := range 12 {
-		tr.Record(Hit{IP: "10.0.0.3", Page: true, At: at(5 + 20*i)})
+	// C: 16 page loads in 4 minutes, as from someone pressing reload.
+	for i := range 16 {
+		tr.Record(Hit{IP: "10.0.0.3", Page: true, At: at(5 + 15*i)})
 	}
 	// D: seen two days ago.
 	tr.Record(Hit{IP: "10.0.0.4", Page: true, At: t0.Add(-48 * time.Hour)})
@@ -55,17 +55,17 @@ func TestHeavyVisitors(t *testing.T) {
 	for _, v := range rep.Visitors {
 		switch v.Address {
 		case "10.0.0.2":
-			if v.Tabs != 3 {
+			if v.Tabs != 4 {
 				t.Errorf("B tabs: %+v", v)
 			}
 		case "10.0.0.3":
-			if v.Reloads != 12 || v.Tabs != 0 {
+			if v.Reloads != 16 || v.Tabs != 0 {
 				t.Errorf("C reloads: %+v", v)
 			}
 		}
 	}
 	// Requests per minute over the last 5 minutes, and the busiest address's share.
-	if rep.ReqPerMin != 26.0/5 || rep.HeaviestPct != 46 {
+	if rep.ReqPerMin != 31.0/5 || rep.HeaviestPct != 52 {
 		t.Errorf("rates: %v/min, heaviest %d%%", rep.ReqPerMin, rep.HeaviestPct)
 	}
 	// With no range limit, the address from two days ago shows too.

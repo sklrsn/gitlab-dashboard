@@ -39,6 +39,12 @@ type Config struct {
 	// block list refreshed for whitelist edits and expired blocks. New
 	// abusers are written at once.
 	WhitelistSyncInterval time.Duration
+	// MaxTabs and MaxReloads: open tabs, and page loads in 5 minutes, allowed
+	// per address. BlockDurations: how long the 1st, 2nd, ... block lasts
+	// (the last one repeats).
+	MaxTabs        int
+	MaxReloads     int
+	BlockDurations []time.Duration
 }
 
 func Load(getenv func(string) string) (*Config, error) {
@@ -90,6 +96,9 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 
 	c.GroupFanoutLimit = intEnv(getenv, "GROUP_FANOUT_LIMIT", 50, 1, 200, &errs)
+	c.MaxTabs = intEnv(getenv, "MAX_TABS", 3, 1, 100, &errs)
+	c.MaxReloads = intEnv(getenv, "MAX_RELOADS", 15, 1, 1000, &errs)
+	c.BlockDurations = durListEnv(getenv, "BLOCK_DURATIONS", "1h,6h,24h", &errs)
 	c.CacheTTL = durEnv(getenv, "CACHE_TTL", 10*time.Second, &errs)
 	c.RequestTimeout = durEnv(getenv, "GITLAB_TIMEOUT", 20*time.Second, &errs)
 	c.WhitelistSyncInterval = durEnv(getenv, "WHITELIST_SYNC_INTERVAL", 15*time.Second, &errs)
@@ -170,6 +179,28 @@ func orDefault(v, d string) string {
 		return d
 	}
 	return v
+}
+
+// durListEnv reads a comma-separated list of durations, each 1m to 30 days.
+func durListEnv(getenv func(string) string, name, def string, errs *[]error) []time.Duration {
+	v := getenv(name)
+	if v == "" {
+		v = def
+	}
+	var out []time.Duration
+	for _, f := range strings.Split(v, ",") {
+		d, err := time.ParseDuration(strings.TrimSpace(f))
+		if err != nil || d < time.Minute || d > 30*24*time.Hour {
+			*errs = append(*errs, fmt.Errorf("%s must be durations from 1m to 720h, comma-separated, like 1h,6h,24h", name))
+			return durListEnv(func(string) string { return "" }, name, def, errs)
+		}
+		out = append(out, d)
+	}
+	if len(out) > 10 {
+		*errs = append(*errs, fmt.Errorf("%s has more than 10 durations", name))
+		out = out[:10]
+	}
+	return out
 }
 
 func intEnv(getenv func(string) string, name string, def, min, max int, errs *[]error) int {

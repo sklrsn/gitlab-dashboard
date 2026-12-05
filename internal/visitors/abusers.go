@@ -14,15 +14,12 @@ import (
 )
 
 const (
-	// An address is abusive when it stays heavy (more than one tab, or more
-	// than heavyReloads page loads in Recent) or busy (more than busyPerMin
-	// requests a minute) for SustainFor, or loads more than burstReloads
-	// pages in Recent.
-	SustainFor   = 15 * time.Minute
-	busyPerMin   = 30
-	burstReloads = 30
-	// BlockFor is how long an address stays in the block list after it was last abusive.
-	BlockFor = 24 * time.Hour
+	// SustainFor is how long too many tabs, or too many requests, must last
+	// without a break before an address counts as abusive.
+	SustainFor = 15 * time.Minute
+	// busyPerTab is the requests a minute allowed per allowed tab, for
+	// scripts and tools that have no tabs.
+	busyPerTab = 15
 	// KeepAbusers is how long an abuser's history is kept after it was last abusive.
 	KeepAbusers = 90 * 24 * time.Hour
 	MaxAbusers  = 200
@@ -30,10 +27,38 @@ const (
 	episodeGap = 10 * time.Minute
 )
 
+// Limits say when an address is heavy or abusive, and how long it's blocked.
+// An address is heavy with more than MaxTabs tabs open, or more than
+// MaxReloads page loads in Recent. It's abusive, and blocked, with more than
+// MaxReloads page loads in Recent (at once), or more than MaxTabs tabs or
+// more than busyPerTab*MaxTabs requests a minute for SustainFor.
+type Limits struct {
+	MaxTabs    int
+	MaxReloads int
+	// BlockFor is the block length for the 1st, 2nd, ... episode; the last repeats.
+	BlockFor []time.Duration
+}
+
+func DefaultLimits() Limits {
+	return Limits{MaxTabs: 3, MaxReloads: 15, BlockFor: []time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour}}
+}
+
+// MaxReqPerMin is the request rate allowed per address.
+func (l Limits) MaxReqPerMin() int { return busyPerTab * l.MaxTabs }
+
+// Block is how long the episode-th block (from 1) lasts.
+func (l Limits) Block(episode int) time.Duration {
+	if len(l.BlockFor) == 0 {
+		return DefaultLimits().Block(episode)
+	}
+	return l.BlockFor[min(max(episode, 1), len(l.BlockFor))-1]
+}
+
 // Abuser is the history of an address that was abusive.
 type Abuser struct {
 	IP            string
 	First, Last   time.Time // first and last time seen abusive
+	Until         time.Time // when its current block runs out
 	Episodes      int
 	PeakTabs      int
 	PeakReloads   int
@@ -43,9 +68,12 @@ type Abuser struct {
 
 // AbuserStore keeps abuser history. Implementations must be safe for concurrent use.
 type AbuserStore interface {
-	// Note records that ip was abusive at at, with what it was doing then.
-	// It reports whether this starts a new episode (a first, or a return after a break).
-	Note(ip string, at time.Time, tabs, reloads int, reqPerMin float64, reason string) (started bool)
+	// Note records that ip was abusive at at, with what it was doing then, and
+	// blocks it until at plus block(episode). It reports whether this starts a
+	// new episode (a first, or a return after a break).
+	Note(ip string, at time.Time, tabs, reloads int, reqPerMin float64, reason string, block func(episode int) time.Duration) (started bool)
+	// Restore brings back a block written before a restart, as of at.
+	Restore(ip string, at, until time.Time)
 	List() []Abuser
 	// Expire forgets addresses last abusive before before.
 	Expire(before time.Time)
@@ -64,9 +92,43 @@ func NewMemoryAbusers(max int) *MemoryAbusers {
 	return &MemoryAbusers{Max: max, m: map[string]*Abuser{}}
 }
 
-func (s *MemoryAbusers) Note(ip string, at time.Time, tabs, reloads int, reqPerMin float64, reason string) (started bool) {
+func (s *MemoryAbusers) Note(ip string, at time.Time, tabs, reloads int, reqPerMin float64, reason string, block func(episode int) time.Duration) (started bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	a := s.getLocked(ip, at)
+	if a.Episodes == 0 || at.Sub(a.Last) > episodeGap {
+		a.Episodes++
+		started = true
+	}
+	if at.After(a.Last) {
+		a.Last = at
+	}
+	a.PeakTabs = max(a.PeakTabs, tabs)
+	a.PeakReloads = max(a.PeakReloads, reloads)
+	a.PeakReqPerMin = max(a.PeakReqPerMin, reqPerMin)
+	if reason != "" {
+		a.Reason = reason
+	}
+	if until := at.Add(block(a.Episodes)); until.After(a.Until) {
+		a.Until = until
+	}
+	return started
+}
+
+func (s *MemoryAbusers) Restore(ip string, at, until time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.getLocked(ip, at)
+	if a.Episodes == 0 {
+		a.Episodes, a.Last, a.Reason = 1, at, "listed before the last restart"
+	}
+	if until.After(a.Until) {
+		a.Until = until
+	}
+}
+
+// getLocked finds or adds ip's record, making room when full.
+func (s *MemoryAbusers) getLocked(ip string, at time.Time) *Abuser {
 	a := s.m[ip]
 	if a == nil {
 		if len(s.m) >= s.Max {
@@ -81,20 +143,7 @@ func (s *MemoryAbusers) Note(ip string, at time.Time, tabs, reloads int, reqPerM
 		a = &Abuser{IP: ip, First: at}
 		s.m[ip] = a
 	}
-	if a.Episodes == 0 || at.Sub(a.Last) > episodeGap {
-		a.Episodes++
-		started = true
-	}
-	if at.After(a.Last) {
-		a.Last = at
-	}
-	a.PeakTabs = max(a.PeakTabs, tabs)
-	a.PeakReloads = max(a.PeakReloads, reloads)
-	a.PeakReqPerMin = max(a.PeakReqPerMin, reqPerMin)
-	if reason != "" {
-		a.Reason = reason
-	}
-	return started
+	return a
 }
 
 func (s *MemoryAbusers) List() []Abuser {
@@ -152,7 +201,7 @@ func (b *BlockFile) Write(entries []BlockEntry, now time.Time) error {
 	}
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "# Written by gitlab-dashboard at %s. Do not edit: it is rewritten.\n", now.UTC().Format("2006-01-02 15:04:05 MST"))
-	fmt.Fprintf(&buf, "# Addresses abusive in the last %s. Trusted proxies and whitelisted addresses are never listed.\n", humanDur(BlockFor))
+	fmt.Fprintf(&buf, "# Blocked addresses, each with when its block runs out. Trusted proxies and whitelisted addresses are never listed.\n")
 	for _, e := range entries {
 		fmt.Fprintf(&buf, "# %s blocked until %s\n", e.IP, e.Until.UTC().Format(time.RFC3339))
 	}
@@ -187,9 +236,9 @@ func (b *BlockFile) Write(entries []BlockEntry, now time.Time) error {
 }
 
 // ReadBlockFile reads the entries of a block file. An address without a
-// "blocked until" comment runs out BlockFor after the file was written. A
+// "blocked until" comment runs out fallback after the file was written. A
 // missing file is no entries and no error.
-func ReadBlockFile(path string) ([]BlockEntry, error) {
+func ReadBlockFile(path string, fallback time.Duration) ([]BlockEntry, error) {
 	st, err := os.Stat(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -217,7 +266,7 @@ func ReadBlockFile(path string) ([]BlockEntry, error) {
 			ip := a.Unmap().String()
 			u, ok := until[ip]
 			if !ok {
-				u = st.ModTime().Add(BlockFor)
+				u = st.ModTime().Add(fallback)
 			}
 			out = append(out, BlockEntry{IP: ip, Until: u})
 		}
@@ -323,11 +372,4 @@ func ParsePrefix(s string) (netip.Prefix, error) {
 	}
 	a = a.Unmap()
 	return netip.PrefixFrom(a, a.BitLen()), nil
-}
-
-func humanDur(d time.Duration) string {
-	if d%(24*time.Hour) == 0 {
-		return fmt.Sprintf("%d hours", int(d.Hours()))
-	}
-	return d.String()
 }

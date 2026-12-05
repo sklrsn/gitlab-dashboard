@@ -41,6 +41,9 @@ func New(cfg *config.Config, svc *dashboard.Service, ui fs.FS, log *slog.Logger)
 	// Visitors and abusers are kept in memory; host names come from reverse
 	// DNS, in the background.
 	s.visitors = visitors.New(visitors.NewMemory(visitors.MaxAddresses), visitors.NewMemoryAbusers(visitors.MaxAbusers), net.DefaultResolver.LookupAddr)
+	if cfg.MaxTabs > 0 && cfg.MaxReloads > 0 && len(cfg.BlockDurations) > 0 {
+		s.visitors.Limits = visitors.Limits{MaxTabs: cfg.MaxTabs, MaxReloads: cfg.MaxReloads, BlockFor: cfg.BlockDurations}
+	}
 	if svc != nil {
 		s.visitors.GitLabCalls = svc.GitLabCallsPerMinute
 	}
@@ -324,7 +327,7 @@ func (s *Server) StartBlocklist() {
 	if path == "" || s.blockFile != nil {
 		return
 	}
-	if entries, err := visitors.ReadBlockFile(path); err != nil {
+	if entries, err := visitors.ReadBlockFile(path, s.visitors.Limits.Block(1)); err != nil {
 		s.log.Warn("reading abusive IPs file", "path", path, "err", err)
 	} else if len(entries) > 0 {
 		s.visitors.Seed(entries)

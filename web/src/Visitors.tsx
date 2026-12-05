@@ -107,14 +107,16 @@ export function VisitorsPanel({ window, refreshKey, now }: Props) {
           </div>
           {rep.visitors.length === 0 && <div className="fails-empty">No visitors in the {rangeLabel} since the last restart.</div>}
           {rep.visitors.map((v) => (
-            <VisitorRow key={v.address} v={v} now={now} />
+            <VisitorRow key={v.address} v={v} now={now} maxTabs={rep.maxTabs} maxReloads={rep.maxReloads} />
           ))}
           {rep.abusers.length > 0 && (
             <>
               <div className="abusers-head">
                 <IconBan size={15} className="tone-text-failed" aria-hidden />
                 <b>Abusers</b>
-                <span className="dim small">· heavy for 15+ minutes, 30+ reloads in 5 minutes, or 30+ requests a minute for 15 minutes</span>
+                <span className="dim small">
+                  · more than {plural(rep.maxTabs, "tab")} or {rep.maxReqPerMin} requests a minute for 15 minutes, or more than {rep.maxReloads} reloads in 5 minutes
+                </span>
               </div>
               <div className="ab-row vis-cols" aria-hidden>
                 <span>Host · address</span>
@@ -128,7 +130,9 @@ export function VisitorsPanel({ window, refreshKey, now }: Props) {
               ))}
             </>
           )}
-          <div className="fails-foot">Heavy: more than one tab open, or more than 10 reloads in 5 minutes.</div>
+          <div className="fails-foot">
+            Heavy: more than {plural(rep.maxTabs, "tab")} open, or more than {rep.maxReloads} reloads in 5 minutes.
+          </div>
         </>
       )}
     </Fold>
@@ -165,7 +169,11 @@ function AbuserRow({ a, now }: { a: AbuserView; now: number }) {
   );
 }
 
-function VisitorRow({ v, now }: { v: Visitor; now: number }) {
+function plural(n: number, word: string) {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function VisitorRow({ v, now, maxTabs, maxReloads }: { v: Visitor; now: number; maxTabs: number; maxReloads: number }) {
   const shortHost = v.host?.split(".")[0];
   const idle = v.tabs === 0 && v.reqPerMin === 0;
   return (
@@ -177,8 +185,8 @@ function VisitorRow({ v, now }: { v: Visitor; now: number }) {
         {!shortHost && <span className="dim small">no name</span>}
       </span>
       <span className="dim">{v.browser}</span>
-      <span className={`num${v.tabs > 1 ? " vis-bad" : ""}`}>{v.tabs}</span>
-      <span className={`num${v.reloads > 10 ? " vis-bad" : ""}`}>{v.reloads}</span>
+      <span className={`num${v.tabs > maxTabs ? " vis-bad" : ""}`}>{v.tabs}</span>
+      <span className={`num${v.reloads > maxReloads ? " vis-bad" : ""}`}>{v.reloads}</span>
       <span className="num dim" title={`First seen ${fullTime(v.firstSeen)}, ${v.requests} requests in all`}>
         {timeAgo(v.lastSeen, now)}
       </span>

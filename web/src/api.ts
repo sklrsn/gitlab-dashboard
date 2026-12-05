@@ -337,6 +337,10 @@ export type VisitorsReport = {
   visitors: Visitor[];
   abusers: AbuserView[];
   blocked: number;
+  // The configured limits (MAX_TABS, MAX_RELOADS), and the request rate allowed.
+  maxTabs: number;
+  maxReloads: number;
+  maxReqPerMin: number;
 };
 
 export class ApiError extends Error {}

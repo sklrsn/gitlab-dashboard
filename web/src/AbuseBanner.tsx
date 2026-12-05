@@ -4,12 +4,13 @@ import { api, type AbuserView } from "./api";
 
 const POLL = 30_000;
 
+// abuseText gives the peak that matches why the address was last abusive.
 export const abuseText = (a: AbuserView) =>
-  a.peakTabs > 1
+  a.reason.includes("tabs open")
     ? `${a.peakTabs} tabs · ${a.peakReloads} reloads/5m`
-    : a.peakReqPerMin > 30
+    : a.reason.includes("requests a minute")
       ? `${Math.round(a.peakReqPerMin)} requests/min`
-      : a.peakReloads > 0
+      : a.reason.includes("reloads")
         ? `${a.peakReloads} reloads/5m`
         : a.reason;
 
@@ -51,13 +52,13 @@ export function AbuseBanner({ blocking }: { blocking: boolean }) {
         {blocking ? (
           <>
             <b>Blocked for heavy dashboard use</b>
-            <div className="abuse-sub">Too many open tabs, reloads or requests for 15 minutes or more. Each block lifts at the time shown.</div>
+            <div className="abuse-sub">Too many reloads, or too many open tabs or requests for 15 minutes or more. Each block lifts at the time shown.</div>
           </>
         ) : (
           <>
             <b>Heavy dashboard use: {list.length === 1 ? "this address" : "these addresses"} may be blocked</b>
             <div className="abuse-sub">
-              Too many open tabs, reloads or requests for 15 minutes or more. Close extra tabs and stop reloading.
+              Too many reloads, or too many open tabs or requests for 15 minutes or more. Close extra tabs and stop reloading.
             </div>
           </>
         )}
