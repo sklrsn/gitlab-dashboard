@@ -1,0 +1,9 @@
+# Addresses gitlab-dashboard never puts in the block list: one IP address or
+# CIDR range per line, # starts a comment. Edits apply without a restart, within
+# WHITELIST_SYNC_INTERVAL (default 15 seconds).
+#   sudo install -m 644 deploy/systemd/whitelist.lst /etc/gitlab-dashboard/whitelist.lst
+
+# Office NAT: many people share this address.
+#10.20.0.1
+# VPN pool
+#10.30.0.0/16

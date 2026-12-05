@@ -5,7 +5,7 @@ GOARCH  ?= $(shell go env GOARCH)
 OUT     ?= bin/gitlab-dashboard-$(GOOS)-$(GOARCH)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
-.PHONY: build ui binary test dev-fake dev-server dev-ui docker clean
+.PHONY: build ui binary test dev-fake dev-server dev-ui clean
 
 ## build: frontend + single static binary (cross-compile with GOOS/GOARCH)
 build: ui binary
@@ -33,9 +33,6 @@ dev-server:
 
 dev-ui:
 	cd web && npm run dev
-
-docker:
-	docker build -f deploy/docker/Dockerfile --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t gitlab-dashboard:$(VERSION) .
 
 clean:
 	rm -rf bin web/dist/assets web/dist/index.html

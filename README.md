@@ -43,7 +43,7 @@ The **Merge requests** section counts the merge requests that ran pipelines in t
 
 The list is kept in memory and starts empty when the service restarts. It stays small: addresses unseen for 30 days are dropped, at most 1,000 are kept (the least recently seen makes room), and per address only the last 5 minutes of tabs and page loads are kept. Storage sits behind an interface, so it can be made persistent later. Behind a reverse proxy, set `TRUSTED_PROXIES` (and `option forwardfor` in HAProxy), or every visitor shows as the proxy's address.
 
-**Abusers.** An address becomes an abuser when it stays heavy for 15 minutes or more, makes more than 30 page loads in 5 minutes, or makes more than 30 requests a minute for 15 minutes (a script without tabs). While it's abusive and for 24 hours after, a red banner at the top of the page names it, for everyone, with its host name; the Visitors section keeps each abuser's history (episodes, peak tabs, reloads and request rate, last seen, and whether it's in the block list, its block has expired, or it's whitelisted) for 90 days, at most 200 addresses. The banner says "will be blocked" when `BLOCKLIST_FILE` is set, "may be blocked" otherwise.
+**Abusers.** An address becomes an abuser when it stays heavy for 15 minutes or more, makes more than 30 page loads in 5 minutes, or makes more than 30 requests a minute for 15 minutes (a script without tabs). While it's abusive and for 24 hours after, a red banner at the top of the page names it, for everyone, with its host name; the Visitors section keeps each abuser's history (episodes, peak tabs, reloads and request rate, last seen, and whether it's in the block list, its block has expired, or it's whitelisted) for 90 days, at most 200 addresses. With `BLOCKLIST_FILE` set, the banner reads "Blocked for heavy dashboard use" and gives each address's end time ("until tomorrow 14:05"); without it nothing is blocked, and it says the addresses "may be blocked".
 
 ### Blocking abusers with HAProxy
 
@@ -58,19 +58,19 @@ gitlab-dashboard-blocklist.service  consumer: once a minute, copies it to /etc/h
 haproxy.service                     reads /etc/haproxy/block.lst on start and reload
 ```
 
-The dashboard depends on nothing. The consumer starts after it (`Requires=` and `After=`), and because the dashboard only reports "started" once `block.lst` is written (`Type=notify`), the file is always there when the consumer begins. A reload keeps open connections. The dashboard writes a new abuser to `block.lst` at once, so it's blocked in HAProxy within about a minute. `WHITELIST_SYNC_INTERVAL` in the env file (default `15s`, from 5s to 1h) sets how often the dashboard re-reads `whitelist.lst` and refreshes `block.lst` for whitelist edits and blocks that ran out; those reach HAProxy within that interval plus a minute. On the VM, from a copy of the repo (`deploy/quick/` holds all four files):
+The dashboard depends on nothing. The consumer starts after it (`Requires=` and `After=`), and because the dashboard only reports "started" once `block.lst` is written (`Type=notify`), the file is always there when the consumer begins. A reload keeps open connections. The dashboard writes a new abuser to `block.lst` at once, so it's blocked in HAProxy within about a minute. `WHITELIST_SYNC_INTERVAL` in the env file (default `15s`, from 5s to 1h) sets how often the dashboard re-reads `whitelist.lst` and refreshes `block.lst` for whitelist edits and blocks that ran out; those reach HAProxy within that interval plus a minute. On the VM, from a copy of the repo (all the files are in `deploy/systemd/`):
 
 ```bash
 # Dashboard: settings, whitelist, unit
-echo 'BLOCKLIST_FILE=/etc/gitlab-dashboard/block.lst' | sudo tee -a /etc/gitlab-dashboard/env
-echo 'WHITELIST_FILE=/etc/gitlab-dashboard/whitelist.lst' | sudo tee -a /etc/gitlab-dashboard/env
-sudo install -m 644 deploy/quick/whitelist.lst /etc/gitlab-dashboard/whitelist.lst
-sudo install -m 644 deploy/quick/gitlab-dashboard.service /etc/systemd/system/
+echo 'BLOCKLIST_FILE=/etc/gitlab-dashboard/block.lst' | sudo tee -a /etc/gitlab-dashboard/gitlab-dashboard.env
+echo 'WHITELIST_FILE=/etc/gitlab-dashboard/whitelist.lst' | sudo tee -a /etc/gitlab-dashboard/gitlab-dashboard.env
+sudo install -m 644 deploy/systemd/whitelist.lst /etc/gitlab-dashboard/whitelist.lst
+sudo install -m 644 deploy/systemd/gitlab-dashboard.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl restart gitlab-dashboard
 
 # HAProxy's copy: an empty one first, so HAProxy can always start, then the consumer
-sudo install -m 644 deploy/quick/block.lst /etc/haproxy/block.lst
-sudo install -m 644 deploy/quick/gitlab-dashboard-blocklist.service /etc/systemd/system/
+sudo install -m 644 deploy/systemd/block.lst /etc/haproxy/block.lst
+sudo install -m 644 deploy/systemd/gitlab-dashboard-blocklist.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now gitlab-dashboard-blocklist
 ```
 
@@ -82,7 +82,7 @@ http-request deny deny_status 429 if { src -f /etc/haproxy/block.lst }
 
 `whitelist.lst` is yours to edit; `block.lst` is written by the dashboard (don't edit it; remove an address by adding it to the whitelist). HAProxy reads its copy as root while loading its config, so root ownership and mode 644 are enough.
 
-The quick unit runs as root so it can write in `/etc/gitlab-dashboard`. The full setup runs as the `gitlab-dashboard` user: `install.sh` makes the folder group-writable for it with the sticky bit (`1770`), so it can replace its own `block.lst` but can't delete or replace the root-owned env file, token or whitelist. On an existing full install, run `sudo chmod 1770 /etc/gitlab-dashboard` once, or reinstall the unit with `install.sh`. The same consumer service works with it. The Docker setup doesn't write the file: its containers are read-only.
+The dashboard's unit runs as root so it can write in `/etc/gitlab-dashboard`.
 
 ### Group by
 
@@ -113,12 +113,12 @@ It only sees the groups and projects it belongs to. Downstream pipelines in proj
 
 ## Configuration
 
-All settings are environment variables. See [`deploy/env.example`](deploy/env.example) for the annotated list.
+All settings are environment variables. See [`deploy/systemd/gitlab-dashboard.env`](deploy/systemd/gitlab-dashboard.env) for the annotated list.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `GITLAB_URL` | required | e.g. `https://gitlab.example.com` |
-| `GITLAB_TOKEN` / `GITLAB_TOKEN_FILE` | required | token, or a file containing it (preferred) |
+| `GITLAB_TOKEN` / `GITLAB_TOKEN_FILE` | required | token, or a file containing it |
 | `GITLAB_CA_FILE` | | PEM CA bundle for an internally signed GitLab certificate |
 | `LISTEN_ADDR` | `:8080` | listen address |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | | serve HTTPS directly (no reverse proxy) |
@@ -146,49 +146,33 @@ The binary is built with `CGO_ENABLED=0` and is fully static. `gitlab-dashboard 
 
 ## Deploy on a VM (systemd)
 
-```bash
-make build GOOS=linux GOARCH=amd64
-scp -r bin/gitlab-dashboard-linux-amd64 deploy vm:/tmp/
-ssh -t vm 'sudo /tmp/deploy/systemd/install.sh /tmp/gitlab-dashboard-linux-amd64'   # asks for the token
-ssh -t vm 'sudo vi /etc/gitlab-dashboard/env && sudo systemctl enable --now gitlab-dashboard'
-```
+Everything is in `deploy/systemd/`, and everything installed goes in `/etc/gitlab-dashboard/`:
 
-- Runs as the unprivileged `gitlab-dashboard` user with systemd sandboxing, and `Restart=always`.
-- Config is in `/etc/gitlab-dashboard/env` (mode 0600). Logs: `journalctl -u gitlab-dashboard -f`.
-- The token is in `/etc/gitlab-dashboard/token` (root only, mode 0600), not in the env file. systemd hands it to the service as a credential (`LoadCredential=`, systemd 248 or newer: Debian 12, Ubuntu 22.04, RHEL 9 and later). To replace it: `sudo install -m 600 /dev/stdin /etc/gitlab-dashboard/token <<< 'glpat-…'` then `sudo systemctl restart gitlab-dashboard`.
-- Without a reverse proxy, set `TLS_CERT_FILE`/`TLS_KEY_FILE` and `LISTEN_ADDR=:443`. The unit grants only the capability to bind low ports.
-- Upgrades: run `install.sh` again with the new binary; it restarts the service.
+| File in `deploy/systemd/` | Installed as |
+|---|---|
+| `gitlab-dashboard.service` | `/etc/systemd/system/gitlab-dashboard.service` |
+| `gitlab-dashboard.env` | `/etc/gitlab-dashboard/gitlab-dashboard.env` (settings and token, mode 0600) |
+| `whitelist.lst` | `/etc/gitlab-dashboard/whitelist.lst` (blocking only) |
+| `gitlab-dashboard-blocklist.service` | `/etc/systemd/system/gitlab-dashboard-blocklist.service` (blocking only) |
+| `block.lst` | `/etc/haproxy/block.lst`, once (blocking only) |
 
-### Quick setup (one env file)
-
-For a quick long-running instance: one env file with everything, token included, and a minimal unit from `deploy/quick/`. On the VM, from a copy of the repo (or just `deploy/quick/` and the binary):
+On the VM, from a copy of the repo (or just `deploy/systemd/` and the binary):
 
 ```bash
 sudo install -m 755 bin/gitlab-dashboard-linux-amd64 /usr/local/bin/gitlab-dashboard
-sudo install -D -m 600 deploy/quick/env.example /etc/gitlab-dashboard/env
-sudo vi /etc/gitlab-dashboard/env          # set GITLAB_URL and GITLAB_TOKEN
-sudo install -m 644 deploy/quick/gitlab-dashboard.service /etc/systemd/system/
+sudo install -D -m 600 deploy/systemd/gitlab-dashboard.env /etc/gitlab-dashboard/gitlab-dashboard.env
+sudo vi /etc/gitlab-dashboard/gitlab-dashboard.env    # set GITLAB_URL and GITLAB_TOKEN
+sudo install -m 644 deploy/systemd/gitlab-dashboard.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now gitlab-dashboard
 ```
 
-- Logs: `journalctl -u gitlab-dashboard -f`. After editing the env file: `sudo systemctl restart gitlab-dashboard`.
+For blocking with HAProxy, continue with "Blocking abusers with HAProxy" above.
+
+- The service runs as root, with `Restart=always`. Logs: `journalctl -u gitlab-dashboard -f`. After editing the settings: `sudo systemctl restart gitlab-dashboard`.
 - Upgrade: install the new binary the same way, then restart.
-- Moving from the older `/etc/gitlab-dashboard.env`: `sudo install -d -m 755 /etc/gitlab-dashboard && sudo mv /etc/gitlab-dashboard.env /etc/gitlab-dashboard/env`, then install the new unit, `sudo systemctl daemon-reload` and restart.
-- The env file stays root-only (mode 0600); the service itself runs as a throwaway unprivileged user (`DynamicUser=yes`). It has none of the sandboxing above; use the full setup for anything longer-lived. Both units are named `gitlab-dashboard`, so use one or the other.
-
-## Deploy with Docker + HAProxy
-
-```bash
-cd deploy/docker
-cp ../env.example .env                     # set GITLAB_URL; leave GITLAB_TOKEN empty
-mkdir -p secrets certs
-printf '%s' 'glpat-…' > secrets/gitlab_token && chmod 600 secrets/gitlab_token
-cat server.crt server.key > certs/site.pem
-docker compose up -d --build
-```
-
-HAProxy terminates TLS, redirects HTTP to HTTPS, and health-checks `/healthz`. The app container is read-only, drops all capabilities and runs as non-root on a distroless base image.
+- Without a reverse proxy, set `TLS_CERT_FILE`/`TLS_KEY_FILE` and `LISTEN_ADDR=:443`.
+- Moving from an older layout: `sudo install -d -m 755 /etc/gitlab-dashboard`, then `sudo mv /etc/gitlab-dashboard.env /etc/gitlab-dashboard/gitlab-dashboard.env` (or, from `/etc/gitlab-dashboard/env`, `sudo mv /etc/gitlab-dashboard/env /etc/gitlab-dashboard/gitlab-dashboard.env`), then install the new unit, `sudo systemctl daemon-reload` and restart.
 
 ## Local development
 

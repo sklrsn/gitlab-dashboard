@@ -1,3 +1,3 @@
 # An empty block list, so HAProxy can start before gitlab-dashboard-blocklist
 # has copied the real one. Install it once; the service replaces it.
-#   sudo install -m 644 deploy/quick/block.lst /etc/haproxy/block.lst
+#   sudo install -m 644 deploy/systemd/block.lst /etc/haproxy/block.lst

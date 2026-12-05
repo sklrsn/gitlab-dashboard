@@ -1,8 +1,8 @@
-# gitlab-dashboard, quick setup: keeps HAProxy's copy of the block list.
+# gitlab-dashboard-blocklist: keeps HAProxy's copy of the block list.
 # gitlab-dashboard (the producer) writes /etc/gitlab-dashboard/block.lst. Once a
 # minute this service (the consumer) copies it to /etc/haproxy/block.lst if it
 # changed, and reloads HAProxy if HAProxy is running.
-#   sudo install -m 644 deploy/quick/gitlab-dashboard-blocklist.service /etc/systemd/system/
+#   sudo install -m 644 deploy/systemd/gitlab-dashboard-blocklist.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now gitlab-dashboard-blocklist
 [Unit]
 Description=Copy gitlab-dashboard's block list to HAProxy

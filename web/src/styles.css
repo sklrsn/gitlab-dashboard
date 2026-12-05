@@ -530,6 +530,7 @@ a.chip-mr:hover { background: #e9d5ff; }
 .abuse-who { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .abuse-who .mono { font-size: 12px; }
 .abuse-chip { font-size: 11.5px; padding: 0 8px; border-radius: 999px; background: #fff; border: 1px solid #fda4af; color: #9f1239; }
+.abuse-until { font-size: 12px; font-weight: 600; }
 .abusers-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 10px 12px 4px; border-top: 1px solid var(--row-border); }
 .abusers-head b { color: var(--navy); font-weight: 600; }
 .ab-row { display: grid; grid-template-columns: minmax(200px, 1fr) 64px minmax(110px, auto) 70px 100px; gap: 10px; align-items: center; padding: 7px 12px; border-top: 1px solid var(--row-border); font-size: 13px; }
