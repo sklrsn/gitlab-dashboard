@@ -80,6 +80,8 @@ Then, in the HAProxy frontend for the dashboard (with `option forwardfor`, and t
 http-request deny deny_status 429 if { src -f /etc/haproxy/block.lst }
 ```
 
+[`deploy/haproxy/haproxy.cfg`](deploy/haproxy/haproxy.cfg) is a complete example: HTTPS on 443 in front of the dashboard on `127.0.0.1:8080`, with this line in place.
+
 `whitelist.lst` is yours to edit; `block.lst` is written by the dashboard (don't edit it; remove an address by adding it to the whitelist). HAProxy reads its copy as root while loading its config, so root ownership and mode 644 are enough.
 
 The dashboard's unit runs as root so it can write in `/etc/gitlab-dashboard`.
