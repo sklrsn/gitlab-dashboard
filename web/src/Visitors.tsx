@@ -100,7 +100,9 @@ export function VisitorsPanel({ window, refreshKey, now }: Props) {
           <div className="vis-row vis-cols" aria-hidden>
             <span>Host · address</span>
             <span>Browser</span>
-            <span className="num">Tabs</span>
+            <span className="num" title="Tabs heard from in the last minute or so. A closed tab drops out within about a minute.">
+              Tabs
+            </span>
             <span className="num">Reloads 5m</span>
             <span className="num">Last seen</span>
             <span />
