@@ -184,7 +184,6 @@ function VisitorRow({ v, now, maxTabs, maxReloads }: { v: Visitor; now: number; 
         {shortHost ? <b>{shortHost}</b> : null}
         {v.you && <b className="vis-you">(you)</b>}
         <span className={`mono${shortHost ? " dim" : ""}`}>{v.address}</span>
-        {!shortHost && <span className="dim small">no name</span>}
       </span>
       <span className="dim">{v.browser}</span>
       <span className={`num${v.tabs > maxTabs ? " vis-bad" : ""}`}>{v.tabs}</span>
